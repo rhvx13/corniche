@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
 
+env:
+  ANDROID_HOME: /usr/lib/android-sdk
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -33,26 +36,17 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK path
+      - name: Verify Android SDK
         run: |
-          export ANDROID_HOME=/usr/lib/android-sdk
-          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
-          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
-          # Check if SDK exists, if not install via sdkmanager
-          if [ -d "$ANDROID_HOME" ]; then
-            echo "Android SDK directory exists"
-            ls $ANDROID_HOME/platforms/
-            ls $ANDROID_HOME/build-tools/
-          else
-            echo "Android SDK not found at default path, will rely on Gradle download"
-          fi
+          ls $ANDROID_HOME 2>/dev/null || echo "SDK not at $ANDROID_HOME"
+          find / -name "android.jar" 2>/dev/null | head -3
+          find / -name "platform-tools" -type d 2>/dev/null | head -3
 
       - name: Sync Capacitor
         run: npx cap sync android
 
       - name: Build APK (debug)
-        run: cd android && ./gradlew assembleDebug -Dorg.gradle.jvmargs="-Xmx512m"
+        run: cd android && ./gradlew assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
