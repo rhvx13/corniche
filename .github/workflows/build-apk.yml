@@ -33,8 +33,11 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Verify Android SDK
+        run: |
+          ls /usr/local/lib/android/sdk 2>/dev/null || echo "SDK not at default path"
+          find / -name "sdkmanager" 2>/dev/null | head -3
+          echo "ANDROID_HOME=$ANDROID_HOME"
 
       - name: Sync Capacitor
         run: npx cap sync android
