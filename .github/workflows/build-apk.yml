@@ -33,12 +33,26 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          api-level: 34
-          build-tools: 34.0.0
-          packages: "platforms;android-34,build-tools;34.0.0,platform-tools"
+      - name: Setup Android SDK manually
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq unzip wget
+          export ANDROID_HOME=$HOME/android-sdk
+          mkdir -p $ANDROID_HOME/cmdline-tools
+          cd $ANDROID_HOME/cmdline-tools
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076913_latest.zip
+          unzip -q commandlinetools-linux-11076913_latest.zip
+          mv cmdline-tools latest
+          export PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$PATH
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          # Accept licenses
+          yes | sdkmanager --licenses 2>&1 || true
+          # Install SDK components
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+          ls $ANDROID_HOME/platforms/
+          ls $ANDROID_HOME/build-tools/
 
       - name: Add Capacitor Android platform
         run: npx cap add android
