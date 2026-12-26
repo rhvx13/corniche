@@ -8,6 +8,8 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    container:
+      image: reactnativecommunity/react-native-android:latest
     steps:
       - uses: actions/checkout@v4
 
@@ -26,22 +28,6 @@ jobs:
 
       - name: Build web app
         run: bun run build
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - name: Install Android SDK
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq android-sdk 2>&1 | tail -5 || true
-          export ANDROID_HOME=/usr/lib/android-sdk
-          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
-          echo "ANDROID_HOME=$ANDROID_HOME" 
-          ls /usr/lib/android-sdk 2>/dev/null || echo "SDK not at /usr/lib/android-sdk"
-          find / -name "sdkmanager" 2>/dev/null | head -3
 
       - name: Add Capacitor Android platform
         run: npx cap add android
