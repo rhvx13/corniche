@@ -8,8 +8,6 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
-    container:
-      image: reactnativecommunity/react-native-android:latest
     steps:
       - uses: actions/checkout@v4
 
@@ -28,6 +26,30 @@ jobs:
 
       - name: Build web app
         run: bun run build
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          api-level: 34
+          build-tools: 34.0.0
+          packages: |
+            platforms;android-34
+            build-tools;34.0.0
+            platform-tools
+            cmdline-tools;latest
+
+      - name: Verify SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls $ANDROID_HOME/platforms/
+          ls $ANDROID_HOME/build-tools/
+          which sdkmanager || echo "no sdkmanager"
 
       - name: Add Capacitor Android platform
         run: npx cap add android
