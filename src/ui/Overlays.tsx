@@ -53,37 +53,70 @@ export function ResultScreen({
   onRetry: () => void
   onMenu: () => void
 }) {
-  const record = result.isRecord && result.score > 0
+  const race = result.mode === 'race'
+  const challenge = result.mode === 'challenge'
+  const record = result.isRecord && (race ? result.won : challenge ? result.won : result.score > 0)
+  const kicker = race ? 'سباق' : challenge ? 'تحدي' : 'سالي الوقت'
+  const title = race
+    ? result.won
+      ? 'ربحتي السباق!'
+      : 'الخصم سبقك'
+    : challenge
+      ? result.won
+        ? 'التحدي كمل!'
+        : 'التحدي ما كملش'
+      : 'المشوار سالا'
+  const recordText = race ? 'أحسن وقت جديد' : challenge ? 'تحدي مكمل ✓' : 'رقم قياسي جديد'
   return (
     <div className="overlay overlay--result" role="dialog" aria-modal="true" aria-labelledby="result-title">
       <div className="panel panel--result">
         <div className="result-head">
           <div>
-            <span className="panel-kicker panel-kicker--red">سالي الوقت</span>
+            <span className="panel-kicker panel-kicker--red">{kicker}</span>
             <h2 id="result-title" className="panel-title">
-              المشوار سالا
+              {title}
             </h2>
           </div>
           {record && (
             <span className="record-chip">
               <Trophy size={16} aria-hidden="true" />
-              رقم قياسي جديد
+              {recordText}
             </span>
           )}
         </div>
 
         <div className="result-score">
-          <span>النقاط</span>
-          <strong>{result.score.toLocaleString('en-US')}</strong>
+          <span>{race ? 'وقت السباق' : challenge ? 'النقاط' : 'النقاط'}</span>
+          <strong>
+            {race
+              ? `${result.raceTime.toFixed(1)}ث`
+              : result.score.toLocaleString('en-US')}
+          </strong>
         </div>
 
         <dl className="result-stats">
-          <div>
-            <dt>المسافة</dt>
-            <dd>
-              {result.distance.toLocaleString('en-US')} <small>م</small>
-            </dd>
-          </div>
+          {race ? (
+            <div>
+              <dt>المسافة</dt>
+              <dd>
+                {result.distance.toLocaleString('en-US')} <small>م</small>
+              </dd>
+            </div>
+          ) : challenge ? (
+            <div>
+              <dt>التقدم</dt>
+              <dd>
+                {result.challengeProgress} <small>/ {result.challengeGoal}</small>
+              </dd>
+            </div>
+          ) : (
+            <div>
+              <dt>المسافة</dt>
+              <dd>
+                {result.distance.toLocaleString('en-US')} <small>م</small>
+              </dd>
+            </div>
+          )}
           <div>
             <dt>أقصى سرعة</dt>
             <dd>
@@ -95,8 +128,19 @@ export function ResultScreen({
             <dd>{result.coins}</dd>
           </div>
           <div>
-            <dt>نقاط التفتيش</dt>
-            <dd>{result.checkpoints}</dd>
+            {challenge ? (
+              <>
+                <dt>المسافة</dt>
+                <dd>
+                  {result.distance.toLocaleString('en-US')} <small>م</small>
+                </dd>
+              </>
+            ) : (
+              <>
+                <dt>نقاط التفتيش</dt>
+                <dd>{result.checkpoints}</dd>
+              </>
+            )}
           </div>
         </dl>
 
@@ -111,10 +155,12 @@ export function ResultScreen({
           </button>
         </div>
 
-        <p className="result-best">
-          <Trophy size={14} aria-hidden="true" />
-          أحسن نتيجة: <b>{result.bestScore.toLocaleString('en-US')}</b> نقطة
-        </p>
+        {!race && !challenge && (
+          <p className="result-best">
+            <Trophy size={14} aria-hidden="true" />
+            أحسن نتيجة: <b>{result.bestScore.toLocaleString('en-US')}</b> نقطة
+          </p>
+        )}
       </div>
     </div>
   )

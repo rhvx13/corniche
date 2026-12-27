@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 
+import { applyNoise } from './fx'
 import { flakeNormalTexture, glowTexture, poolTexture, shadowTexture } from './textures'
 
 type Vec3 = [number, number, number]
@@ -214,10 +215,11 @@ function M() {
     emissiveIntensity: 2.1,
     roughness: 0.35,
   })
+  // Tail lights are emissive above the bloom threshold, so they glow red.
   materials.tail = new THREE.MeshStandardMaterial({
     color: '#2e0303',
-    emissive: '#ff0f09',
-    emissiveIntensity: 0.7,
+    emissive: '#ff1a0c',
+    emissiveIntensity: 2.1,
     roughness: 0.45,
   })
   materials.shadow = new THREE.MeshBasicMaterial({
@@ -242,8 +244,9 @@ function M() {
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   })
+  // Nitro exhaust fire: HDR (above 1.0) so the bloom pass picks it up.
   materials.flame = new THREE.MeshBasicMaterial({
-    color: '#82ffe4',
+    color: new THREE.Color('#9dfff0').multiplyScalar(2.4),
     transparent: true,
     opacity: 0.88,
     blending: THREE.AdditiveBlending,
@@ -252,7 +255,7 @@ function M() {
   })
   materials.flameGlow = new THREE.SpriteMaterial({
     map: glowTexture(),
-    color: '#48e6c0',
+    color: new THREE.Color('#5cf0cf').multiplyScalar(2.0),
     transparent: true,
     opacity: 0.6,
     blending: THREE.AdditiveBlending,
@@ -289,10 +292,10 @@ function paint(hex: string, hero = false): THREE.MeshStandardMaterial {
     ? new THREE.MeshPhysicalMaterial({
         color: hex,
         roughness: 0.3,
-        metalness: 0.55,
+        metalness: 0.5,
         clearcoat: 1,
-        clearcoatRoughness: 0.05,
-        envMapIntensity: 1.25,
+        clearcoatRoughness: 0.04,
+        envMapIntensity: 1.4,
         normalMap: flakeNormalTexture(),
         normalScale: new THREE.Vector2(0.12, 0.12),
       })
@@ -302,11 +305,23 @@ function paint(hex: string, hero = false): THREE.MeshStandardMaterial {
         metalness: 0.55,
         envMapIntensity: 1.0,
       })
+  // Procedural noise over the flat paint colour.
+  applyNoise(mat, 1.4, 0.045)
   paintCache.set(key, mat)
   return mat
 }
 
 /* ---------- player car ---------- */
+
+/** Shared base geometries, reused by imported GLB vehicles (flame cone, etc.). */
+export function vehicleBase() {
+  return G()
+}
+
+/** Shared materials, reused by imported GLB vehicles (glows, pools, shadow, flames). */
+export function vehicleMaterials() {
+  return M()
+}
 
 export interface PlayerCar {
   root: THREE.Group

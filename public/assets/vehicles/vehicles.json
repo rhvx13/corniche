@@ -1,0 +1,137 @@
+{
+  "pack": "Corniche Vehicle Starter Pack",
+  "version": "1.0",
+  "units": "meters",
+  "vehicles": [
+    {
+      "id": "dacia_logan_inspired_sedan",
+      "displayName": "Dacia Logan-inspired sedan (generic, not an official/licensed model)",
+      "file": "models/dacia_logan_inspired_sedan.glb",
+      "format": "glb",
+      "assetType": "low-poly prototype",
+      "dimensions": {
+        "length": 3.8,
+        "width": 1.72,
+        "height": 1.42
+      },
+      "notes": "Generic starter geometry; not an exact real-world vehicle model."
+    },
+    {
+      "id": "classic_1970_sedan",
+      "displayName": "Classic 1970s sedan",
+      "file": "models/classic_1970_sedan.glb",
+      "format": "glb",
+      "assetType": "low-poly prototype",
+      "dimensions": {
+        "length": 4.25,
+        "width": 1.82,
+        "height": 1.48
+      },
+      "notes": "Generic starter geometry; not an exact real-world vehicle model."
+    },
+    {
+      "id": "modern_sports_coupe",
+      "displayName": "Modern sports coupe",
+      "file": "models/modern_sports_coupe.glb",
+      "format": "glb",
+      "assetType": "low-poly prototype",
+      "dimensions": {
+        "length": 4.35,
+        "width": 1.92,
+        "height": 1.18
+      },
+      "notes": "Generic starter geometry; not an exact real-world vehicle model."
+    },
+    {
+      "id": "jdm_hatchback",
+      "displayName": "JDM compact hatchback",
+      "file": "models/jdm_hatchback.glb",
+      "format": "glb",
+      "assetType": "low-poly prototype",
+      "dimensions": {
+        "length": 3.75,
+        "width": 1.78,
+        "height": 1.42
+      },
+      "notes": "Generic starter geometry; not an exact real-world vehicle model."
+    },
+    {
+      "id": "luxury_sedan",
+      "displayName": "Luxury executive sedan",
+      "file": "models/luxury_sedan.glb",
+      "format": "glb",
+      "assetType": "low-poly prototype",
+      "dimensions": {
+        "length": 4.65,
+        "width": 1.9,
+        "height": 1.42
+      },
+      "notes": "Generic starter geometry; not an exact real-world vehicle model."
+    },
+    {
+      "id": "suv",
+      "displayName": "Modern SUV",
+      "file": "models/suv.glb",
+      "format": "glb",
+      "assetType": "low-poly prototype",
+      "dimensions": {
+        "length": 4.45,
+        "width": 1.95,
+        "height": 1.78
+      },
+      "notes": "Generic starter geometry; not an exact real-world vehicle model."
+    },
+    {
+      "id": "muscle_car",
+      "displayName": "Classic muscle car",
+      "file": "models/muscle_car.glb",
+      "format": "glb",
+      "assetType": "low-poly prototype",
+      "dimensions": {
+        "length": 4.55,
+        "width": 1.98,
+        "height": 1.32
+      },
+      "notes": "Generic starter geometry; not an exact real-world vehicle model."
+    },
+    {
+      "id": "pickup_truck",
+      "displayName": "Pickup truck",
+      "file": "models/pickup_truck.glb",
+      "format": "glb",
+      "assetType": "low-poly prototype",
+      "dimensions": {
+        "length": 4.8,
+        "width": 1.95,
+        "height": 1.72
+      },
+      "notes": "Generic starter geometry; not an exact real-world vehicle model."
+    },
+    {
+      "id": "city_hatchback",
+      "displayName": "Small city hatchback",
+      "file": "models/city_hatchback.glb",
+      "format": "glb",
+      "assetType": "low-poly prototype",
+      "dimensions": {
+        "length": 3.45,
+        "width": 1.68,
+        "height": 1.38
+      },
+      "notes": "Generic starter geometry; not an exact real-world vehicle model."
+    },
+    {
+      "id": "classic_coupe",
+      "displayName": "Vintage coupe",
+      "file": "models/classic_coupe.glb",
+      "format": "glb",
+      "assetType": "low-poly prototype",
+      "dimensions": {
+        "length": 4.15,
+        "width": 1.8,
+        "height": 1.28
+      },
+      "notes": "Generic starter geometry; not an exact real-world vehicle model."
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-import { Coins, Flag, Pause, Volume2, VolumeX, Zap } from 'lucide-react'
+import { Coins, Flag, Pause, Target, Volume2, VolumeX, Zap } from 'lucide-react'
 
 import type { Stats } from '../game/types'
 import { Brand } from './Brand'
@@ -13,13 +13,22 @@ interface Props {
 const padSpeed = (kmh: number) => String(Math.max(0, Math.min(999, Math.round(kmh)))).padStart(3, '0')
 
 export function Hud({ stats, muted, onPause, onToggleMute }: Props) {
-  const low = stats.time <= 10
-  const timeText = Math.max(0, stats.time).toFixed(1).padStart(4, '0')
-  const timePct = Math.max(0, Math.min(100, (stats.time / 42) * 100))
+  const race = stats.mode === 'race'
+  const challenge = stats.mode === 'challenge'
+  const low = !race && stats.time <= 10
+  const clock = race ? stats.raceTime : stats.time
+  const timeText = Math.max(0, clock).toFixed(1).padStart(4, '0')
+  const timePct = race
+    ? Math.max(0, Math.min(100, stats.raceProgress * 100))
+    : stats.timeTotal > 0
+      ? Math.max(0, Math.min(100, (stats.time / stats.timeTotal) * 100))
+      : 0
   const speedPct = Math.max(0, Math.min(100, (stats.speed / 260) * 100))
   const nitroPct = Math.max(0, Math.min(100, stats.nitro))
   const score = Math.max(0, Math.round(stats.score)).toLocaleString('en-US')
   const comboOn = stats.combo >= 2
+  const timeLabel = challenge ? 'الباقي' : 'الوقت'
+  const gap = stats.rivalGap
 
   return (
     <div className="hud">
@@ -42,19 +51,41 @@ export function Hud({ stats, muted, onPause, onToggleMute }: Props) {
         </button>
       </div>
 
-      <div className={`timer-box${low ? ' is-low' : ''}`} aria-label={`الوقت المتبقي ${timeText} ثانية`}>
-        <span className="hud-label">الوقت</span>
+      <div className={`timer-box${low ? ' is-low' : ''}`} aria-label={`${timeLabel} ${timeText} ثانية`}>
+        <span className="hud-label">{timeLabel}</span>
         <span className="timer-value">{timeText}</span>
         <span className="timer-track" aria-hidden="true">
           <i style={{ width: `${timePct}%` }} />
         </span>
       </div>
 
-      <div className="cp-pill" aria-label={`المحطة الجاية بعد ${stats.nextCheckpoint} متر`}>
-        <Flag size={14} aria-hidden="true" />
-        <span>المحطة الجاية</span>
-        <b>{stats.nextCheckpoint} م</b>
-      </div>
+      {race ? (
+        <div
+          className="cp-pill"
+          aria-label={`تقدم السباق ${Math.round(stats.raceProgress * 100)} بالمية، الفارق مع الخصم ${gap} متر`}
+        >
+          <Flag size={14} aria-hidden="true" />
+          <span>السباق</span>
+          <b>{Math.round(stats.raceProgress * 100)}%</b>
+          <span className={`cp-gap${gap < 0 ? ' is-behind' : ''}`}>
+            {gap >= 0 ? `+${gap}` : gap} م
+          </span>
+        </div>
+      ) : challenge ? (
+        <div className="cp-pill" aria-label={`${stats.challengeTitle}: ${stats.challengeProgress} من ${stats.challengeGoal}`}>
+          <Target size={14} aria-hidden="true" />
+          <span>{stats.challengeTitle}</span>
+          <b>
+            {Math.round(stats.challengeProgress * 10) / 10}/{stats.challengeGoal}
+          </b>
+        </div>
+      ) : (
+        <div className="cp-pill" aria-label={`المحطة الجاية بعد ${stats.nextCheckpoint} متر`}>
+          <Flag size={14} aria-hidden="true" />
+          <span>المحطة الجاية</span>
+          <b>{stats.nextCheckpoint} م</b>
+        </div>
+      )}
 
       <div className="score-box">
         <span className="hud-label">النقاط</span>
@@ -99,6 +130,12 @@ export function Hud({ stats, muted, onPause, onToggleMute }: Props) {
           </span>
         </div>
       </div>
+
+      {stats.countdown > 0 && (
+        <div className="countdown" role="status" aria-live="assertive">
+          <span>{Math.ceil(stats.countdown)}</span>
+        </div>
+      )}
     </div>
   )
 }

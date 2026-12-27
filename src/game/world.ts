@@ -1,12 +1,22 @@
 import * as THREE from 'three'
+import { Reflector } from 'three/examples/jsm/objects/Reflector.js'
 
 import asphaltPhoto from '../assets/asphalt.webp'
 import pavingPhoto from '../assets/paving.webp'
 import {
+  applyNoise,
+  contactAOTexture,
+  fireTexture,
+  puddleMaskTexture,
+  puddleReflectorShader,
+  roadMaterial,
+  sunShaftTexture,
+  surfaceNormalTexture,
+} from './fx'
+import {
   checkpointTexture,
   facadeTexture,
   glowTexture,
-  moonTexture,
   photoTexture,
   poolTexture,
   shaftTexture,
@@ -19,10 +29,31 @@ const SEG_LEN = 120
 const SEG_COUNT = 4
 const SCENERY_WRAP = 70
 const ROAD_WRAP = 90
-const MOON_DIR = new THREE.Vector3(-30, 58, -46).normalize()
-const FOG_COLOR = 0x0b1630
+
+/** Sun elevation: 14 degrees above the horizon. */
+const SUN_ELEVATION = THREE.MathUtils.degToRad(14)
+/** Sun sits over the sea, ahead-left of the driver, so it rakes across the street. */
+const SUN_AZIMUTH = THREE.MathUtils.degToRad(16)
+export function curveOffset(z: number): number {
+  return Math.sin(z * 0.012 + 0.4) * 6.5 + Math.sin(z * 0.027) * 2.5
+}
+export function curveDerivative(z: number): number {
+  return 6.5 * 0.012 * Math.cos(z * 0.012 + 0.4) + 2.5 * 0.027 * Math.cos(z * 0.027)
+}
+export function slopeHeight(z: number): number {
+  return Math.sin(z * 0.008 + 1.2) * 1.8 + Math.sin(z * 0.019) * 0.9
+}
+export function slopeDerivative(z: number): number {
+  return 1.8 * 0.008 * Math.cos(z * 0.008 + 1.2) + 0.9 * 0.019 * Math.cos(z * 0.019)
+}
+export const SUN_DIR = new THREE.Vector3(
+  -Math.cos(SUN_ELEVATION) * Math.cos(SUN_AZIMUTH),
+  Math.sin(SUN_ELEVATION),
+  -Math.cos(SUN_ELEVATION) * Math.sin(SUN_AZIMUTH),
+).normalize()
+const FOG_COLOR = 0xc9855c
 const FOG_NEAR = 95
-const FOG_FAR = 390
+const FOG_FAR = 520
 
 /**
  * Box whose side faces use material 0 and top/bottom use material 1.
@@ -53,6 +84,7 @@ function facadePomMaterial(tex: THREE.Texture) {
       uFogColor: { value: new THREE.Color(FOG_COLOR) },
       uFogNear: { value: FOG_NEAR },
       uFogFar: { value: FOG_FAR },
+      uSunDir: { value: SUN_DIR },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -73,9 +105,26 @@ function facadePomMaterial(tex: THREE.Texture) {
       uniform vec3 uFogColor;
       uniform float uFogNear;
       uniform float uFogFar;
+      uniform vec3 uSunDir;
       varying vec2 vUv;
       varying vec3 vWorldPos;
       varying vec3 vNormalW;
+      float fxHash(vec3 p) {
+        p = fract(p * 0.3183099 + 0.1);
+        p *= 17.0;
+        return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+      }
+      float fxNoise(vec3 p) {
+        vec3 i = floor(p);
+        vec3 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(mix(fxHash(i), fxHash(i + vec3(1.0, 0.0, 0.0)), f.x),
+              mix(fxHash(i + vec3(0.0, 1.0, 0.0)), fxHash(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+          mix(mix(fxHash(i + vec3(0.0, 0.0, 1.0)), fxHash(i + vec3(1.0, 0.0, 1.0)), f.x),
+              mix(fxHash(i + vec3(0.0, 1.0, 1.0)), fxHash(i + vec3(1.0, 1.0, 1.0)), f.x), f.y),
+          f.z);
+      }
       void main() {
         vec3 N = normalize(vNormalW);
         vec3 viewW = normalize(cameraPosition - vWorldPos);
@@ -97,6 +146,15 @@ function facadePomMaterial(tex: THREE.Texture) {
           }
         }
         vec3 col = tex.rgb * uLift * (1.0 - layer * 0.3);
+        // Procedural noise over the flat wall colour.
+        float n = fxNoise(vWorldPos * 0.42) * 0.6 + fxNoise(vWorldPos * 1.7) * 0.4;
+        col *= 0.8 + 0.4 * n;
+        // Ambient occlusion: dark creases at the ground line and at wall corners.
+        float baseAO = mix(0.5, 1.0, smoothstep(0.0, 4.5, vWorldPos.y));
+        float cornerAO = mix(0.74, 1.0, smoothstep(0.0, 0.06, min(vUv.x, 1.0 - vUv.x)));
+        // Low warm sun raking across the facades.
+        float sunLit = max(dot(N, normalize(uSunDir)), 0.0);
+        col *= baseAO * cornerAO * (0.74 + 0.6 * sunLit);
         float fog = smoothstep(uFogNear, uFogFar, dist);
         gl_FragColor = vec4(mix(col, uFogColor, fog), 1.0);
         #include <tonemapping_fragment>
@@ -145,21 +203,31 @@ export class World {
   private speedMat!: THREE.LineBasicMaterial
   private speedGeo!: THREE.BufferGeometry
   private speedData: { x: number; y: number; z: number; len: number; f: number }[] = []
+  private scroll = { value: 0 }
+  private travel = 0
+  private fires: { x: number; z: number; phase: number; scale: number }[] = []
+  private fireBarrels!: THREE.InstancedMesh
+  private fireFlames: THREE.Sprite[] = []
+  private fireGlows: THREE.Sprite[] = []
+  private firePools!: THREE.InstancedMesh
+  private shafts: { obj: THREE.Mesh; z: number }[] = []
   private dummy = new THREE.Object3D()
   private time = 0
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, reflectionScale = 0.5) {
     this.scene = scene
     scene.fog = new THREE.Fog(FOG_COLOR, FOG_NEAR, FOG_FAR)
     this.buildSky()
     this.buildLights()
     this.buildSea()
-    this.buildRoad()
+    this.buildRoad(reflectionScale)
     this.buildLamps()
     this.buildPalms()
     this.buildBuildings()
     this.buildSkyline()
     this.buildGate()
+    this.buildSunShafts()
+    this.buildFires()
     this.buildSpeedLines()
     this.update(0, 0, 0, 0)
   }
@@ -168,11 +236,11 @@ export class World {
 
   private buildSky() {
     const uniforms = {
-      uTop: { value: new THREE.Color('#02040d') },
-      uMid: { value: new THREE.Color('#071128') },
-      uHorizon: { value: new THREE.Color('#3a2040') },
-      uGlow: { value: new THREE.Color('#b34f3f') },
-      uMoonDir: { value: new THREE.Vector3(-0.22, 0.28, -0.93).normalize() },
+      uTop: { value: new THREE.Color('#101c40') },
+      uMid: { value: new THREE.Color('#4b3a63') },
+      uHorizon: { value: new THREE.Color('#d98452') },
+      uGlow: { value: new THREE.Color('#ffb266') },
+      uSunDir: { value: SUN_DIR },
     }
     const mat = new THREE.ShaderMaterial({
       uniforms,
@@ -191,19 +259,23 @@ export class World {
         uniform vec3 uMid;
         uniform vec3 uHorizon;
         uniform vec3 uGlow;
-        uniform vec3 uMoonDir;
+        uniform vec3 uSunDir;
         varying vec3 vDir;
         void main() {
           vec3 d = normalize(vDir);
           float h = d.y;
-          vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.24, h));
-          col = mix(col, uTop, smoothstep(0.16, 0.72, h));
-          float band = exp(-max(h, 0.0) * 16.0);
-          col += uGlow * band * 0.34;
-          float m = max(dot(d, uMoonDir), 0.0);
-          col += vec3(0.42, 0.33, 0.36) * pow(m, 22.0) * 0.55;
-          if (h < 0.0) col = mix(col, uMid * 0.45, smoothstep(0.0, -0.25, h));
+          vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.22, h));
+          col = mix(col, uTop, smoothstep(0.14, 0.66, h));
+          float sun = max(dot(d, uSunDir), 0.0);
+          // Warm haze hugging the horizon, strongest toward the sun.
+          col += uGlow * exp(-max(h, 0.0) * 9.0) * (0.1 + 0.34 * pow(sun, 4.0));
+          // HDR sun disc and halo: only these pass the bloom threshold.
+          col += vec3(1.0, 0.84, 0.62) * pow(sun, 1200.0) * 10.0;
+          col += vec3(1.0, 0.62, 0.34) * pow(sun, 18.0) * 0.55;
+          if (h < 0.0) col = mix(col, uMid * 0.4, smoothstep(0.0, -0.25, h));
           gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     })
@@ -227,10 +299,10 @@ export class World {
       starGeo,
       new THREE.PointsMaterial({
         color: '#ffe4c0',
-        size: 2.4,
+        size: 2.2,
         sizeAttenuation: false,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.22,
         depthWrite: false,
         fog: false,
       }),
@@ -239,54 +311,69 @@ export class World {
     stars.renderOrder = -9
     this.scene.add(stars)
 
-    // Moon + halo.
-    const moon = new THREE.Sprite(
-      new THREE.SpriteMaterial({ map: moonTexture(), transparent: true, depthWrite: false, fog: false, toneMapped: false }),
-    )
-    moon.position.set(-145, 185, -612)
-    moon.scale.set(74, 74, 1)
-    moon.renderOrder = -8
-    this.scene.add(moon)
-
+    // Low sun: bright core + big warm halo. HDR colours (above 1.0) so
+    // only the sun and the lights pick up bloom.
+    const sunPos = SUN_DIR.clone().multiplyScalar(640)
     const halo = new THREE.Sprite(
       new THREE.SpriteMaterial({
         map: glowTexture(),
-        color: '#ffd9a0',
+        color: new THREE.Color(1.9, 1.25, 0.7),
         transparent: true,
-        opacity: 0.24,
+        opacity: 0.7,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         fog: false,
       }),
     )
-    halo.position.set(-147, 185, -618)
-    halo.scale.set(260, 260, 1)
+    halo.position.copy(sunPos)
+    halo.scale.set(300, 300, 1)
     halo.renderOrder = -9
     this.scene.add(halo)
+
+    const core = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: glowTexture(),
+        color: new THREE.Color(3.4, 2.6, 1.7),
+        transparent: true,
+        opacity: 1,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false,
+      }),
+    )
+    core.position.copy(sunPos).multiplyScalar(0.985)
+    core.scale.set(96, 96, 1)
+    core.renderOrder = -8
+    this.scene.add(core)
   }
 
   private buildLights() {
-    this.scene.add(new THREE.HemisphereLight('#7f9ae0', '#1c1426', 0.5))
+    // Dusk sky fill: warm from the sun side, cool violet from above.
+    this.scene.add(new THREE.HemisphereLight('#ffb488', '#2a2238', 0.6))
 
-    const moonLight = new THREE.DirectionalLight('#a9c3ff', 1.15)
-    moonLight.position.copy(MOON_DIR).multiplyScalar(100)
-    moonLight.castShadow = true
-    moonLight.shadow.mapSize.set(512, 512)
-    moonLight.shadow.camera.near = 10
-    moonLight.shadow.camera.far = 200
-    moonLight.shadow.camera.left = -40
-    moonLight.shadow.camera.right = 40
-    moonLight.shadow.camera.top = 40
-    moonLight.shadow.camera.bottom = -40
-    moonLight.shadow.bias = -0.0005
-    moonLight.shadow.normalBias = 0.02
-    this.scene.add(moonLight)
+    // One low, warm sun at 14 degrees with soft shadows.
+    const sun = new THREE.DirectionalLight('#ffb066', 3.1)
+    sun.position.copy(SUN_DIR).multiplyScalar(110)
+    sun.target.position.set(0, 0, -18)
+    this.scene.add(sun.target)
+    sun.castShadow = true
+    const shadowSize = window.matchMedia('(pointer: coarse)').matches ? 1024 : 2048
+    sun.shadow.mapSize.set(shadowSize, shadowSize)
+    sun.shadow.camera.near = 20
+    sun.shadow.camera.far = 260
+    sun.shadow.camera.left = -58
+    sun.shadow.camera.right = 58
+    sun.shadow.camera.top = 62
+    sun.shadow.camera.bottom = -62
+    sun.shadow.bias = -0.0006
+    sun.shadow.normalBias = 0.045
+    sun.shadow.radius = 3
+    this.scene.add(sun)
 
-    // One warm light from the city side: enough to light roofs and cars,
-    // without the cost of a third directional light.
-    const warmLight = new THREE.DirectionalLight('#ffab6d', 0.52)
-    warmLight.position.set(9, 13, 28)
-    this.scene.add(warmLight)
+    // Small cool bounce from the city side so the shaded facades keep detail.
+    const fill = new THREE.DirectionalLight('#8f9fe0', 0.35)
+    fill.position.set(18, 20, 30)
+    this.scene.add(fill)
   }
 
   private buildSea() {
@@ -308,16 +395,18 @@ export class World {
         }
         void main() {
           float t = uTime * 0.22;
-          vec3 deep = mix(vec3(0.012, 0.03, 0.075), vec3(0.008, 0.05, 0.12), smoothstep(0.35, 1.0, vUv.x));
-          deep = mix(deep, vec3(0.18, 0.085, 0.11), smoothstep(0.72, 1.0, vUv.y) * 0.55);
+          vec3 deep = mix(vec3(0.03, 0.05, 0.11), vec3(0.05, 0.09, 0.16), smoothstep(0.35, 1.0, vUv.x));
+          deep = mix(deep, vec3(0.42, 0.2, 0.14), smoothstep(0.72, 1.0, vUv.y) * 0.6);
           float band = exp(-pow((vUv.x - 0.73) / 0.075, 2.0));
           float ripple = sin(vUv.y * 640.0 - t * 5.2 + sin(vUv.x * 90.0 + t * 1.4) * 1.8);
           ripple = smoothstep(0.66, 0.98, ripple * 0.5 + 0.5);
           float glint = band * ripple * (0.5 + 0.35 * sin(t * 2.1 + vUv.y * 30.0));
-          vec3 col = deep + vec3(1.0, 0.64, 0.36) * glint * 0.42;
+          vec3 col = deep + vec3(1.0, 0.68, 0.4) * glint * 0.95;
           float horizon = smoothstep(0.9, 1.0, vUv.y);
-          col = mix(col, vec3(0.24, 0.12, 0.16), horizon * 0.45);
+          col = mix(col, vec3(0.78, 0.46, 0.3), horizon * 0.55);
           gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     })
@@ -329,23 +418,55 @@ export class World {
 
   /* ---------------- road ---------------- */
 
-  private buildRoad() {
-    // Photoscanned CC0 textures (Poly Haven) with a cool night tint.
-    const roadMat = new THREE.MeshLambertMaterial({
-      map: photoTexture(asphaltPhoto, 2, 16),
-      color: '#e6eeff',
-    })
-    const paveMat = new THREE.MeshLambertMaterial({
-      map: photoTexture(pavingPhoto, 2, 28),
-      color: '#93a2c4',
-    })
-    const curbMat = new THREE.MeshLambertMaterial({ color: '#6b788c' })
-    const railMat = new THREE.MeshLambertMaterial({ color: '#2a3e5a' })
-    const dashMat = new THREE.MeshLambertMaterial({
-      color: '#e9d6ad',
-      emissive: '#a37e45',
-      emissiveIntensity: 0.42,
-    })
+  private buildRoad(reflectionScale: number) {
+    // Photoscanned CC0 textures (Poly Haven) on PBR materials: normal maps,
+    // a wet/puddle roughness map and procedural noise over the colour.
+    const roadMat = roadMaterial(photoTexture(asphaltPhoto, 2, 16), this.scroll)
+    const paveMat = applyNoise(
+      new THREE.MeshStandardMaterial({
+        map: photoTexture(pavingPhoto, 2, 28),
+        color: '#c9b9ad',
+        roughness: 0.82,
+        metalness: 0.02,
+        normalMap: surfaceNormalTexture('paving', 2, 28),
+        normalScale: new THREE.Vector2(0.9, 0.9),
+      }),
+      0.9,
+      0.08,
+    )
+    const curbMat = applyNoise(
+      new THREE.MeshStandardMaterial({
+        color: '#a99c92',
+        roughness: 0.78,
+        metalness: 0.02,
+        normalMap: surfaceNormalTexture('concrete', 1, 36),
+        normalScale: new THREE.Vector2(0.7, 0.7),
+      }),
+      1.4,
+      0.1,
+    )
+    const railMat = applyNoise(
+      new THREE.MeshStandardMaterial({
+        color: '#3d4f72',
+        roughness: 0.42,
+        metalness: 0.65,
+        normalMap: surfaceNormalTexture('metal', 1, 16),
+        normalScale: new THREE.Vector2(0.35, 0.35),
+      }),
+      1.8,
+      0.1,
+    )
+    const dashMat = applyNoise(
+      new THREE.MeshStandardMaterial({
+        color: '#f2dfb8',
+        roughness: 0.62,
+        metalness: 0.05,
+        emissive: '#a37e45',
+        emissiveIntensity: 0.25,
+      }),
+      2.2,
+      0.12,
+    )
 
     const roadGeo = new THREE.BoxGeometry(14.4, 0.2, SEG_LEN)
     const walkLeft = new THREE.BoxGeometry(5.0, 0.28, SEG_LEN)
@@ -409,10 +530,35 @@ export class World {
       railing.position.set(-13.25, 0.14, 0)
       group.add(road, left, right, curbL, curbR, railing, makeMarkings())
       const z = 30 - i * SEG_LEN
-      group.position.z = z
+      group.position.set(curveOffset(z), slopeHeight(z), z)
+      group.rotation.y = Math.atan2(curveDerivative(z), 1)
+      group.rotation.x = -Math.atan2(slopeDerivative(z), 1)
       this.scene.add(group)
       this.road.push({ obj: group, z })
     }
+
+    // Planar reflection on the wet road: a mirror camera renders the scene
+    // each frame, and the puddles / wet film blend it over the asphalt.
+    const reflectW = Math.max(256, Math.round(window.innerWidth * Math.min(window.devicePixelRatio || 1, 1.35) * reflectionScale))
+    const reflectH = Math.max(128, Math.round((window.innerHeight || 1) * Math.min(window.devicePixelRatio || 1, 1.35) * reflectionScale))
+    const reflector = new Reflector(new THREE.PlaneGeometry(14.4, 286), {
+      clipBias: 0.004,
+      textureWidth: reflectW,
+      textureHeight: reflectH,
+      color: 0xb8b0a8,
+      shader: puddleReflectorShader,
+      multisample: 0,
+    })
+    reflector.rotation.x = -Math.PI / 2
+    reflector.position.set(0, 0.008, -113)
+    const rm = reflector.material as THREE.ShaderMaterial
+    rm.transparent = true
+    rm.depthWrite = false
+    rm.uniforms.uPuddleMap.value = puddleMaskTexture()
+    // Share the scroll uniform with the road material so puddles line up.
+    rm.uniforms.uPuddleScroll = this.scroll
+    reflector.renderOrder = 1
+    this.scene.add(reflector)
   }
 
   /* ---------------- street lights ---------------- */
@@ -425,9 +571,20 @@ export class World {
       { geo: new THREE.BoxGeometry(1.0, 0.16, 0.38), pos: [2.25, 6.24, 0] },
       { geo: new THREE.BoxGeometry(0.75, 0.06, 0.12), pos: [0.45, 5.75, 0], rot: [0, 0, 0.75] },
     ])
-    const poleMat = new THREE.MeshLambertMaterial({ color: '#30425e' })
+    const poleMat = applyNoise(
+      new THREE.MeshStandardMaterial({
+        color: '#3a4a66',
+        roughness: 0.5,
+        metalness: 0.55,
+        normalMap: surfaceNormalTexture('metal', 1, 4),
+        normalScale: new THREE.Vector2(0.4, 0.4),
+      }),
+      1.6,
+      0.1,
+    )
+    // Emissive lamp bulbs: HDR colour, so only they bloom.
     const bulbMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#ffd49a').multiplyScalar(2.1),
+      color: new THREE.Color('#ffd49a').multiplyScalar(2.6),
       fog: false,
     })
     const poolMat = new THREE.MeshBasicMaterial({
@@ -500,30 +657,30 @@ export class World {
     this.lamps.forEach((lamp, i) => {
       lamp.z += dz
       if (lamp.z > SCENERY_WRAP) lamp.z -= TOTAL
-      this.dummy.position.set(lamp.x, 0.14, lamp.z)
+      this.dummy.position.set(lamp.x + curveOffset(lamp.z), slopeHeight(lamp.z) + 0.14, lamp.z)
       this.dummy.rotation.set(0, lamp.rotY, 0)
       this.dummy.scale.setScalar(1)
       this.dummy.updateMatrix()
       this.lampPoles.setMatrixAt(i, this.dummy.matrix)
 
-      const headX = lamp.x + (lamp.side === 1 ? -2.25 : 2.25)
-      this.dummy.position.set(headX, 6.31, lamp.z)
+      const headX = lamp.x + (lamp.side === 1 ? -2.25 : 2.25) + curveOffset(lamp.z)
+      this.dummy.position.set(headX, 6.31 + slopeHeight(lamp.z), lamp.z)
       this.dummy.rotation.set(0, 0, 0)
       this.dummy.scale.setScalar(1)
       this.dummy.updateMatrix()
       this.lampBulbs.setMatrixAt(i, this.dummy.matrix)
 
-      this.dummy.position.set(headX * 0.9, 0.047, lamp.z + 1.5)
+      this.dummy.position.set(headX * 0.9, 0.047 + slopeHeight(lamp.z), lamp.z + 1.5)
       this.dummy.scale.set(15, 1, 22)
       this.dummy.updateMatrix()
       this.lampPools.setMatrixAt(i, this.dummy.matrix)
 
-      this.dummy.position.set(headX, 6.2, lamp.z)
+      this.dummy.position.set(headX, 6.2 + slopeHeight(lamp.z), lamp.z)
       this.dummy.scale.set(2.6, 5.7, 3.4)
       this.dummy.updateMatrix()
       this.lampBeams.setMatrixAt(i, this.dummy.matrix)
 
-      pos.setXYZ(i, headX, 6.15, lamp.z)
+      pos.setXYZ(i, headX, 6.15 + slopeHeight(lamp.z), lamp.z)
     })
     pos.needsUpdate = true
     this.lampPoles.instanceMatrix.needsUpdate = true
@@ -565,12 +722,22 @@ export class World {
     const frondGeo = combine(frondParts)
     blade.dispose()
 
-    const trunkMat = new THREE.MeshLambertMaterial({ color: '#4b3a2e' })
+    const trunkMat = applyNoise(
+      new THREE.MeshStandardMaterial({
+        color: '#5c4636',
+        roughness: 0.88,
+        metalness: 0.02,
+        normalMap: surfaceNormalTexture('concrete', 1, 3),
+        normalScale: new THREE.Vector2(0.9, 0.9),
+      }),
+      1.5,
+      0.14,
+    )
     // Unlit frond shader with a cheap translucency term: leaves glow when the
-    // moon sits behind them from the camera's point of view.
+    // sun sits behind them from the camera's point of view.
     const frondMat = new THREE.ShaderMaterial({
       uniforms: {
-        uLightDir: { value: MOON_DIR },
+        uLightDir: { value: SUN_DIR },
         uFogColor: { value: new THREE.Color(FOG_COLOR) },
         uFogNear: { value: FOG_NEAR },
         uFogFar: { value: FOG_FAR },
@@ -643,7 +810,7 @@ export class World {
     this.palms.forEach((p, i) => {
       p.z += dz
       if (p.z > SCENERY_WRAP) p.z -= TOTAL
-      this.dummy.position.set(p.x, 0.14, p.z)
+      this.dummy.position.set(p.x + curveOffset(p.z), 0.14 + slopeHeight(p.z), p.z)
       this.dummy.rotation.set(0, p.rot, 0)
       this.dummy.scale.setScalar(p.scale)
       this.dummy.updateMatrix()
@@ -658,8 +825,26 @@ export class World {
 
   private buildBuildings() {
     const rnd = mulberry(20261)
-    const heights = [24, 36, 19, 43, 28, 39, 23, 47, 21, 33, 41, 27]
-    const roofMat = new THREE.MeshLambertMaterial({ color: '#0d1a30' })
+    const heights = [24, 36, 19, 43, 28, 39, 23, 47, 21, 33, 41, 27, 31, 52, 26, 45, 38, 22, 49, 35]
+    const roofMat = applyNoise(
+      new THREE.MeshStandardMaterial({
+        color: '#3a3442',
+        roughness: 0.9,
+        metalness: 0.05,
+        normalMap: surfaceNormalTexture('concrete', 1, 6),
+        normalScale: new THREE.Vector2(0.6, 0.6),
+      }),
+      0.6,
+      0.12,
+    )
+    // Contact AO strip: darkens the ground where every building meets it.
+    const aoStripMat = new THREE.MeshBasicMaterial({
+      map: contactAOTexture(),
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.85,
+      fog: true,
+    })
     const facadeMats = new Map<number, THREE.ShaderMaterial>()
     const facadeMat = (v: number) => {
       let mat = facadeMats.get(v)
@@ -681,7 +866,7 @@ export class World {
     ]
     const signSlots = [1, 3, 5, 7, 9, 11]
 
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 20; i++) {
       const group = new THREE.Group()
       const h = heights[i]
       const w = 13 + rnd() * 7
@@ -722,8 +907,18 @@ export class World {
         group.add(signMesh)
       }
 
-      const z = 40 - i * 40
-      group.position.set(0, 0.14, z)
+      // Crease AO on the ground at the foot of the building.
+      const aoStrip = new THREE.Mesh(new THREE.PlaneGeometry(1.5, d + 1.5), aoStripMat)
+      aoStrip.rotation.x = -Math.PI / 2
+      aoStrip.rotation.z = Math.PI
+      aoStrip.position.set(frontX - 0.75, 0.006, 0)
+      aoStrip.renderOrder = 1
+      group.add(aoStrip)
+
+      const z = 40 - i * 32
+      group.position.set(curveOffset(z), 0.14 + slopeHeight(z), z)
+      group.rotation.y = Math.atan2(curveDerivative(z), 1)
+      group.rotation.x = -Math.atan2(slopeDerivative(z), 1)
       this.scene.add(group)
       this.blocks.push({ obj: group, z })
     }
@@ -731,7 +926,7 @@ export class World {
 
   private buildSkyline() {
     const rnd = mulberry(77031)
-    const heights = [44, 30, 62, 38, 52, 34, 72, 40, 56, 32, 48, 36, 64]
+    const heights = [44, 30, 62, 38, 52, 34, 72, 40, 56, 32, 48, 36, 64, 58, 42, 66]
     const roofMat = new THREE.MeshBasicMaterial({ color: '#0a1228' })
     const matCache = new Map<number, THREE.MeshBasicMaterial>()
     const basic = (v: number) => {
@@ -744,7 +939,7 @@ export class World {
       return mat
     }
     const crowns = ['#4fe8c6', '#ffb347', '#ff6e55']
-    for (let i = 0; i < 13; i++) {
+    for (let i = 0; i < 16; i++) {
       const group = new THREE.Group()
       const h = heights[i]
       const w = 10 + rnd() * 6
@@ -761,7 +956,10 @@ export class World {
         crown.position.set(0, h - 2.5, d / 2 + 0.1)
         group.add(crown)
       }
-      group.position.set(-102 - rnd() * 34, -0.5, 20 - i * 40)
+      const z = 20 - i * 36
+      group.position.set(curveOffset(z), -0.5 + slopeHeight(z), z)
+      group.rotation.y = Math.atan2(curveDerivative(z), 1)
+      group.rotation.x = -Math.atan2(slopeDerivative(z), 1)
       this.scene.add(group)
       this.skyline.push({ obj: group, z: group.position.z })
     }
@@ -770,7 +968,17 @@ export class World {
   /* ---------------- checkpoint ---------------- */
 
   private buildGate() {
-    const steel = new THREE.MeshLambertMaterial({ color: '#12293f' })
+    const steel = applyNoise(
+      new THREE.MeshStandardMaterial({
+        color: '#22364f',
+        roughness: 0.45,
+        metalness: 0.6,
+        normalMap: surfaceNormalTexture('metal', 1, 2),
+        normalScale: new THREE.Vector2(0.4, 0.4),
+      }),
+      1.2,
+      0.1,
+    )
     const mint = new THREE.MeshBasicMaterial({ color: new THREE.Color('#52f2d0').multiplyScalar(1.9) })
     const mintSoft = new THREE.MeshBasicMaterial({ color: new THREE.Color('#b7ffef').multiplyScalar(1.5) })
     const addBox = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material) => {
@@ -836,7 +1044,8 @@ export class World {
   }
 
   private createRain() {
-    const count = 1200
+    // Fewer particles on phones to keep the frame rate smooth.
+    const count = window.matchMedia('(pointer: coarse)').matches ? 600 : 1200
     const positions = new Float32Array(count * 3)
     const velocities = new Float32Array(count * 3)
     for (let i = 0; i < count; i++) {
@@ -871,10 +1080,10 @@ export class World {
   }
 
   setTimeOfDay(t: number) {
-    // t in [0, 1]: 0 = night, 0.5 = dawn/dusk, 1 = day
-    const nightFog = new THREE.Color(0x0b1630)
-    const dayFog = new THREE.Color(0x87ceeb)
-    const fogColor = nightFog.clone().lerp(dayFog, t * 0.6)
+    // t in [0, 1]: 0 = golden hour dusk, 1 = clearer daytime haze
+    const duskFog = new THREE.Color(FOG_COLOR)
+    const dayFog = new THREE.Color(0x9fc3e0)
+    const fogColor = duskFog.lerp(dayFog, t * 0.5)
     this.scene.fog = new THREE.Fog(fogColor.getHex(), FOG_NEAR, FOG_FAR)
   }
 
@@ -885,6 +1094,144 @@ export class World {
     }
     this.gate.visible = true
     this.gate.position.z = z
+  }
+
+  /* ---------------- sun shafts (volumetric fog) ---------------- */
+
+  private buildSunShafts() {
+    // Big additive cards aligned with the low sun. They slide with the street
+    // and sit behind the buildings (depth test), so beams cut through the gaps.
+    const mat = new THREE.MeshBasicMaterial({
+      map: sunShaftTexture(),
+      color: new THREE.Color(1.55, 1.14, 0.8),
+      transparent: true,
+      opacity: 0.34,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: false,
+    })
+    const geo = new THREE.PlaneGeometry(1, 1)
+    geo.translate(0, 0.5, 0) // bottom edge at the street, top edge toward the sun
+    // Rotate local +Y onto the sun direction projected on screen (X/Y plane).
+    const angle = Math.atan2(-SUN_DIR.x, SUN_DIR.y)
+    const rnd = mulberry(5507)
+    for (let i = 0; i < 10; i++) {
+      const mesh = new THREE.Mesh(geo, mat)
+      const z = 30 - i * 48
+      mesh.position.set(3 + rnd() * 11 + curveOffset(z), 0.2 + slopeHeight(z), z)
+      mesh.rotation.z = angle
+      mesh.scale.set(6 + rnd() * 7, 46 + rnd() * 24, 1)
+      mesh.renderOrder = 4
+      this.scene.add(mesh)
+      this.shafts.push({ obj: mesh, z })
+    }
+  }
+
+  /* ---------------- burning barrels (emissive fire) ---------------- */
+
+  private buildFires() {
+    const count = 8
+    const barrelGeo = new THREE.CylinderGeometry(0.34, 0.3, 0.95, 14, 1, false)
+    const barrelMat = applyNoise(
+      new THREE.MeshStandardMaterial({
+        color: '#4a3a34',
+        roughness: 0.6,
+        metalness: 0.55,
+        normalMap: surfaceNormalTexture('metal', 1, 2),
+        normalScale: new THREE.Vector2(0.7, 0.7),
+      }),
+      2.2,
+      0.18,
+    )
+    this.fireBarrels = new THREE.InstancedMesh(barrelGeo, barrelMat, count)
+    this.fireBarrels.frustumCulled = false
+    this.fireBarrels.castShadow = true
+    this.fireBarrels.receiveShadow = true
+    this.scene.add(this.fireBarrels)
+
+    const poolGeo = new THREE.PlaneGeometry(1, 1)
+    poolGeo.rotateX(-Math.PI / 2)
+    const poolMat = new THREE.MeshBasicMaterial({
+      map: poolTexture(),
+      color: new THREE.Color(1.6, 0.75, 0.32),
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+    this.firePools = new THREE.InstancedMesh(poolGeo, poolMat, count)
+    this.firePools.frustumCulled = false
+    this.firePools.renderOrder = 1
+    this.scene.add(this.firePools)
+
+    const flameMap = fireTexture()
+    const rnd = mulberry(3319)
+    for (let i = 0; i < count; i++) {
+      const side = i % 2 === 0 ? 1 : -1
+      this.fires.push({
+        x: side > 0 ? 9.5 : -9.3,
+        z: 30 - i * 60 - rnd() * 10,
+        phase: rnd() * 6.28,
+        scale: 0.9 + rnd() * 0.3,
+      })
+      const flame = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: flameMap,
+          color: new THREE.Color(2.8, 2.0, 1.25),
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          fog: false,
+        }),
+      )
+      flame.renderOrder = 5
+      this.scene.add(flame)
+      this.fireFlames.push(flame)
+      const glow = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: glowTexture(),
+          color: new THREE.Color(2.1, 1.05, 0.48),
+          transparent: true,
+          opacity: 0.5,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          fog: false,
+        }),
+      )
+      glow.renderOrder = 4
+      this.scene.add(glow)
+      this.fireGlows.push(glow)
+    }
+  }
+
+  private updateFires(dz: number) {
+    this.fires.forEach((f, i) => {
+      f.z += dz
+      if (f.z > SCENERY_WRAP) f.z -= TOTAL
+      this.dummy.position.set(f.x + curveOffset(f.z), 0.14 + 0.475 * f.scale + slopeHeight(f.z), f.z)
+      this.dummy.rotation.set(0, 0, 0)
+      this.dummy.scale.setScalar(f.scale)
+      this.dummy.updateMatrix()
+      this.fireBarrels.setMatrixAt(i, this.dummy.matrix)
+      this.dummy.position.set(f.x + curveOffset(f.z), 0.155 + slopeHeight(f.z), f.z)
+      this.dummy.scale.set(4.8 * f.scale, 1, 4.8 * f.scale)
+      this.dummy.updateMatrix()
+      this.firePools.setMatrixAt(i, this.dummy.matrix)
+
+      const t = this.time * 9 + f.phase
+      const flick = 0.82 + 0.18 * Math.sin(t) * Math.sin(t * 0.37 + 1.3)
+      const flame = this.fireFlames[i]
+      flame.position.set(f.x + curveOffset(f.z), 0.14 + 0.92 * f.scale + 0.5 * flick * f.scale + slopeHeight(f.z), f.z)
+      flame.scale.set(1.15 * f.scale * (0.9 + 0.1 * flick), 1.95 * f.scale * flick, 1)
+      const glow = this.fireGlows[i]
+      glow.position.set(f.x + curveOffset(f.z), 0.14 + 1.2 + slopeHeight(f.z), f.z)
+      const gs = (5.2 + Math.sin(t * 0.8) * 0.5) * f.scale
+      glow.scale.set(gs, gs, 1)
+      ;(glow.material as THREE.SpriteMaterial).opacity = 0.42 + 0.16 * flick
+    })
+    this.fireBarrels.instanceMatrix.needsUpdate = true
+    this.firePools.instanceMatrix.needsUpdate = true
   }
 
   /* ---------------- speed streaks ---------------- */
@@ -904,7 +1251,7 @@ export class World {
     this.speedGeo = new THREE.BufferGeometry()
     this.speedGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
     this.speedMat = new THREE.LineBasicMaterial({
-      color: '#c4f6ff',
+      color: '#ffe2c2',
       transparent: true,
       opacity: 0.06,
       blending: THREE.AdditiveBlending,
@@ -929,7 +1276,8 @@ export class World {
         s.x = side * (2.6 + rnd() * 12)
         s.y = 0.5 + rnd() * 9.5
       }
-      const len = s.len * (1 + boost * 4.2)
+      const spd = Math.max(0, Math.min(1, (speed - 26) / 28))
+      const len = s.len * (0.6 + spd * 2.8 + boost * 4.2)
       const j = i * 6
       arr[j] = s.x
       arr[j + 1] = s.y
@@ -939,7 +1287,8 @@ export class World {
       arr[j + 5] = s.z - len
     }
     this.speedGeo.getAttribute('position').needsUpdate = true
-    this.speedMat.opacity = 0.05 + boost * 0.5
+    const spd = Math.max(0, Math.min(1, (speed - 26) / 28))
+    this.speedMat.opacity = 0.03 + spd * 0.24 + boost * 0.4
   }
 
   private updateRain(dt: number, speed: number) {
@@ -970,22 +1319,40 @@ export class World {
     for (const seg of this.road) {
       seg.z += dz
       if (seg.z > ROAD_WRAP) seg.z -= TOTAL
-      seg.obj.position.z = seg.z
+      seg.obj.position.set(curveOffset(seg.z), slopeHeight(seg.z), seg.z)
+      seg.obj.rotation.y = Math.atan2(curveDerivative(seg.z), 1)
+      seg.obj.rotation.x = -Math.atan2(slopeDerivative(seg.z), 1)
     }
     for (const b of this.blocks) {
       b.z += dz
       if (b.z > SCENERY_WRAP) b.z -= TOTAL
-      b.obj.position.z = b.z
+      b.obj.position.set(curveOffset(b.z), slopeHeight(b.z), b.z)
+      b.obj.rotation.y = Math.atan2(curveDerivative(b.z), 1)
+      b.obj.rotation.x = -Math.atan2(slopeDerivative(b.z), 1)
     }
     for (const s of this.skyline) {
       s.z += dz
       if (s.z > SCENERY_WRAP) s.z -= TOTAL
-      s.obj.position.z = s.z
+      s.obj.position.set(curveOffset(s.z), slopeHeight(s.z), s.z)
+      s.obj.rotation.y = Math.atan2(curveDerivative(s.z), 1)
+      s.obj.rotation.x = -Math.atan2(slopeDerivative(s.z), 1)
     }
     this.updateLamps(dz)
     this.updatePalms(dz)
+    this.updateFires(dz)
     this.updateSpeedLines(dt, speed, boost)
     this.updateRain(dt, speed)
+
+    // Puddle mask + reflection scroll with the road surface.
+    this.travel = (this.travel + dz) % 12
+    this.scroll.value = this.travel
+
+    // Sun shafts drift with the scenery so they stay tied to the buildings.
+    for (const s of this.shafts) {
+      s.z += dz
+      if (s.z > SCENERY_WRAP) s.z -= TOTAL
+      s.obj.position.set(3 + curveOffset(s.z), slopeHeight(s.z) + 0.2, s.z)
+    }
 
     this.seaMat.uniforms.uTime.value = this.time
     if (this.gate.visible) {

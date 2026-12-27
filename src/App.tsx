@@ -13,13 +13,58 @@ import {
   type Stats,
 } from './game/types'
 import { Hud } from './ui/Hud'
-import { MenuScreen } from './ui/MenuScreen'
+import { MenuScreen, type ModeRecords } from './ui/MenuScreen'
 import { ErrorScreen, Loader, PauseScreen, ResultScreen } from './ui/Overlays'
 import { TouchControls } from './ui/TouchControls'
+import { VEHICLE_CATALOGUE, type VehicleId } from './game/vehicleCatalogue'
+import { MODE_SCHEME, dailyChallenge, type ControlScheme, type GameMode } from './game/modes'
 
 const BEST_KEY = 'corniche-best-v1'
 const MUTE_KEY = 'corniche-muted-v1'
+const VEHICLE_KEY = 'corniche-vehicle-v1'
+const SCHEME_KEY = 'corniche-control-v1'
+const RECORDS_KEY = 'corniche-records-v1'
+const KEYS_KEY = 'corniche-keys-v1'
 
+// Default vehicle if none selected: the high-poly GLB sedan.
+const DEFAULT_VEHICLE: VehicleId = 'dacia_logan_inspired_sedan'
+
+const DEFAULT_RECORDS: ModeRecords = { raceBest: null, challenges: {} }
+
+function loadVehicle(): VehicleId {
+  try {
+    const raw = localStorage.getItem(VEHICLE_KEY)
+    if (raw && VEHICLE_CATALOGUE.some((v) => v.id === raw)) return raw as VehicleId
+  } catch {
+    // Storage can be blocked; fall back to the procedural car.
+  }
+  return DEFAULT_VEHICLE
+}
+
+function loadScheme(): ControlScheme {
+  try {
+    const raw = localStorage.getItem(SCHEME_KEY)
+    if (raw === 'auto' || raw === 'manual' || raw === 'drag') return raw
+  } catch {
+    // ignore
+  }
+  return 'auto'
+}
+
+function loadRecords(): ModeRecords {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RECORDS_KEY) ?? 'null') as Partial<ModeRecords> | null
+    if (raw && typeof raw === 'object') {
+      return {
+        raceBest: typeof raw.raceBest === 'number' ? raw.raceBest : null,
+        challenges: raw.challenges && typeof raw.challenges === 'object' ? raw.challenges : {},
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_RECORDS
+}
 function loadBest(): Best {
   try {
     const raw = JSON.parse(localStorage.getItem(BEST_KEY) ?? 'null') as Partial<Best> | null
@@ -40,15 +85,28 @@ function loadMuted(): boolean {
   }
 }
 
-const KEY_MAP: Record<string, Control> = {
+const DEFAULT_KEY_MAP: Record<string, Control> = {
   ArrowLeft: 'left',
   KeyA: 'left',
   ArrowRight: 'right',
   KeyD: 'right',
   ArrowDown: 'brake',
   KeyS: 'brake',
+  ArrowUp: 'gas',
+  KeyW: 'gas',
+  Space: 'gas',
   ShiftLeft: 'boost',
   ShiftRight: 'boost',
+}
+
+function loadKeyMap(): Record<string, Control> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEYS_KEY) ?? 'null') as Record<string, Control> | null
+    if (raw && typeof raw === 'object') return { ...DEFAULT_KEY_MAP, ...raw }
+  } catch {
+    // ignore
+  }
+  return { ...DEFAULT_KEY_MAP }
 }
 
 const ALL_CONTROLS: Control[] = ['left', 'right', 'brake', 'boost']
@@ -60,6 +118,20 @@ export function App() {
 
   const [phase, setPhase] = useState<Phase>('menu')
   const phaseRef = useRef<Phase>('menu')
+
+  // Vehicle selection state (persisted in localStorage)
+  const [selectedVehicleId, setSelectedVehicleId] = useState<VehicleId>(() => loadVehicle())
+
+  // Game mode, challenge and control scheme state
+  const [mode, setMode] = useState<GameMode>('endless')
+  const [todayChallenge] = useState(() => dailyChallenge())
+  const [challengeId, setChallengeId] = useState<string>(() => dailyChallenge().id)
+  const [controlScheme, setControlScheme] = useState<ControlScheme>(() => loadScheme())
+  const [keyMap, setKeyMap] = useState<Record<string, Control>>(() => loadKeyMap())
+  const [online, setOnline] = useState<boolean>(() => (typeof navigator === 'undefined' ? true : navigator.onLine))
+  const [records, setRecords] = useState<ModeRecords>(() => loadRecords())
+  const recordsRef = useRef<ModeRecords>(records)
+  recordsRef.current = records
 
   // Multiplayer state
   const [multiMode, setMultiMode] = useState(false)
@@ -103,19 +175,55 @@ export function App() {
   }, [])
 
   const handleEnd = useCallback((raw: RunResult) => {
-    const prev = bestRef.current
-    const next: Best = {
-      score: Math.max(prev.score, raw.score),
-      distance: Math.max(prev.distance, raw.distance),
+    const prevBest = bestRef.current
+    let isRecord = false
+
+    if (raw.mode === 'endless') {
+      const next: Best = {
+        score: Math.max(prevBest.score, raw.score),
+        distance: Math.max(prevBest.distance, raw.distance),
+      }
+      bestRef.current = next
+      setBest(next)
+      try {
+        localStorage.setItem(BEST_KEY, JSON.stringify(next))
+      } catch {
+        // ignore storage failures
+      }
+      isRecord = raw.score > prevBest.score
+    } else if (raw.mode === 'race') {
+      if (raw.won) {
+        const prev = recordsRef.current.raceBest
+        isRecord = prev === null || raw.raceTime < prev
+        if (isRecord) {
+          const next: ModeRecords = { ...recordsRef.current, raceBest: Math.round(raw.raceTime * 100) / 100 }
+          recordsRef.current = next
+          setRecords(next)
+          try {
+            localStorage.setItem(RECORDS_KEY, JSON.stringify(next))
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } else if (raw.mode === 'challenge' && raw.won && raw.challengeId) {
+      isRecord = true
+      if (!recordsRef.current.challenges[raw.challengeId]) {
+        const next: ModeRecords = {
+          ...recordsRef.current,
+          challenges: { ...recordsRef.current.challenges, [raw.challengeId]: true },
+        }
+        recordsRef.current = next
+        setRecords(next)
+        try {
+          localStorage.setItem(RECORDS_KEY, JSON.stringify(next))
+        } catch {
+          // ignore
+        }
+      }
     }
-    bestRef.current = next
-    setBest(next)
-    try {
-      localStorage.setItem(BEST_KEY, JSON.stringify(next))
-    } catch {
-      // ignore storage failures
-    }
-    setResult({ ...raw, isRecord: raw.score > prev.score, bestScore: next.score })
+
+    setResult({ ...raw, isRecord, bestScore: bestRef.current.score })
     clearEvents()
     goPhase('over')
   }, [clearEvents, goPhase])
@@ -176,12 +284,68 @@ export function App() {
     }
   }, [muted])
 
-  const beginRun = useCallback(() => {
+  // Persist the selected vehicle and preview it in the menu scene.
+  useEffect(() => {
+    try {
+      localStorage.setItem(VEHICLE_KEY, selectedVehicleId)
+    } catch {
+      // ignore
+    }
+    if (!ready || phase !== 'menu') return
+    engineRef.current?.setVehicle(selectedVehicleId).catch(() => {
+      // The builder already falls back to the procedural car on failure.
+    })
+  }, [selectedVehicleId, ready, phase])
+
+  // Save the control scheme and react to network changes.
+  useEffect(() => {
+    try {
+      localStorage.setItem(SCHEME_KEY, controlScheme)
+    } catch {
+      // ignore
+    }
+  }, [controlScheme])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(KEYS_KEY, JSON.stringify(keyMap))
+    } catch {
+      // ignore
+    }
+  }, [keyMap])
+
+  useEffect(() => {
+    const up = () => setOnline(true)
+    const down = () => setOnline(false)
+    window.addEventListener('online', up)
+    window.addEventListener('offline', down)
+    return () => {
+      window.removeEventListener('online', up)
+      window.removeEventListener('offline', down)
+    }
+  }, [])
+
+  const changeMode = useCallback((next: GameMode) => {
+    setMode(next)
+    // Every mode has its own default control scheme.
+    setControlScheme(MODE_SCHEME[next])
+  }, [])
+
+  const beginRun = useCallback(async () => {
     clearEvents()
     setResult(null)
+    const engine = engineRef.current
+    if (engine) {
+      engine.setControlScheme(controlScheme)
+      try {
+        await engine.setVehicle(selectedVehicleId)
+      } catch {
+        // The builder falls back to the procedural car on failure.
+      }
+      engine.startRun(mode, mode === 'challenge' ? challengeId : undefined)
+    }
     goPhase('playing')
-    engineRef.current?.startRun()
-  }, [clearEvents, goPhase])
+  }, [clearEvents, goPhase, selectedVehicleId, mode, challengeId, controlScheme])
 
   const goMenu = useCallback(() => {
     clearEvents()
@@ -201,6 +365,22 @@ export function App() {
     engineRef.current?.setPaused(false)
     goPhase('playing')
   }, [goPhase])
+
+  // Tilt steering: device orientation drives analog steer.
+  useEffect(() => {
+    if (controlScheme !== 'tilt') return
+    const handler = (e: DeviceOrientationEvent) => {
+      const gamma = (e as DeviceOrientationEvent & { gamma?: number | null }).gamma
+      if (typeof gamma !== 'number') return
+      const value = Math.max(-1, Math.min(1, gamma / 30))
+      engineRef.current?.setAnalogSteer(value)
+    }
+    window.addEventListener('deviceorientation', handler)
+    return () => {
+      window.removeEventListener('deviceorientation', handler)
+      engineRef.current?.setAnalogSteer(null)
+    }
+  }, [controlScheme])
 
   const setControl = useCallback((control: Control, pressed: boolean) => {
     engineRef.current?.setControl(control, pressed)
@@ -365,7 +545,7 @@ export function App() {
   // Keyboard input.
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
-      const control = KEY_MAP[e.code]
+      const control = keyMap[e.code]
       if (control) {
         if (phaseRef.current === 'playing') {
           e.preventDefault()
@@ -385,7 +565,7 @@ export function App() {
       }
     }
     const onUp = (e: KeyboardEvent) => {
-      const control = KEY_MAP[e.code]
+      const control = keyMap[e.code]
       if (control) engineRef.current?.setControl(control, false)
     }
     const onBlur = () => {
@@ -399,7 +579,7 @@ export function App() {
       window.removeEventListener('keyup', onUp)
       window.removeEventListener('blur', onBlur)
     }
-  }, [pauseGame, resumeGame])
+  }, [pauseGame, resumeGame, keyMap])
 
   // Pause when the tab goes to the background.
   useEffect(() => {
@@ -423,7 +603,26 @@ export function App() {
       <div className="vignette" aria-hidden="true" />
 
       {ready && !error && phase === 'menu' && (
-        <MenuScreen best={best} muted={muted} onStart={beginRun} onToggleMute={toggleMute} onMultiplayer={startMultiplayer} />
+        <MenuScreen
+          best={best}
+          muted={muted}
+          online={online}
+          onStart={beginRun}
+          onToggleMute={toggleMute}
+          onMultiplayer={startMultiplayer}
+          selectedVehicleId={selectedVehicleId}
+          onVehicleChange={setSelectedVehicleId}
+          mode={mode}
+          onModeChange={changeMode}
+          challengeId={challengeId}
+          onChallengeChange={setChallengeId}
+          dailyChallengeId={todayChallenge.id}
+          controlScheme={controlScheme}
+          onControlSchemeChange={setControlScheme}
+          records={records}
+          keyMap={keyMap}
+          onKeyMapChange={setKeyMap}
+        />
       )}
 
       {ready && !error && inGame && (
@@ -431,7 +630,12 @@ export function App() {
       )}
 
       {ready && !error && phase === 'playing' && (
-        <TouchControls boosting={stats.boosting} onControl={setControl} />
+        <TouchControls
+          boosting={stats.boosting}
+          scheme={controlScheme}
+          onControl={setControl}
+          onAnalogSteer={(value) => engineRef.current?.setAnalogSteer(value)}
+        />
       )}
 
       {phase === 'playing' && events.length > 0 && (

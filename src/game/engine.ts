@@ -1,10 +1,30 @@
 import * as THREE from 'three'
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 
 import { GameAudio } from './audio'
-import { glowTexture, nightEnvTexture, smokeTexture } from './textures'
+import { SpeedBlurShader, duskEnvTexture } from './fx'
+import { glowTexture, smokeTexture } from './textures'
 import type { Control, EngineCallbacks, GameEventKind, Phase, RunResult, Stats, Tone } from './types'
+import {
+  RACE,
+  dailyChallenge,
+  getChallenge,
+  type ChallengeDef,
+  type ControlScheme,
+  type GameMode,
+} from './modes'
 import { buildPlayerCar, createTrafficVariants, type PlayerCar, type TrafficVariant } from './vehicles'
-import { TOTAL, World } from './world'
+import {
+  buildPlayerCarFromDefinition,
+  buildPlayerCarFromGLB,
+  getVehicleDefinition,
+  type VehicleId,
+} from './vehicleCatalogue'
+import { SUN_DIR, TOTAL, World, curveOffset, curveDerivative, slopeHeight, slopeDerivative } from './world'
 
 const LANES = [-5.1, -1.7, 1.7, 5.1]
 const LANE_SPEEDS = [16.5, 14.5, 17.5, 15.5]
@@ -94,6 +114,22 @@ export class GameEngine {
 
   private car!: PlayerCar
   private remoteCars = new Map<string, { car: PlayerCar; targetX: number; targetZ: number; targetVx: number; nitro: number; boosting: boolean; boostAmount: number; name: string; color: string }>()
+  private selectedVehicleId: string = 'procedural_default'
+  private loadedVehicleId: string = 'procedural_default'
+  private vehicleRequest = 0
+
+  // Game mode, challenge and control scheme.
+  private mode: GameMode = 'endless'
+  private challenge: ChallengeDef | null = null
+  private controlScheme: ControlScheme = 'auto'
+  private analogSteer: number | null = null
+  private countdown = 0
+  private raceTime = 0
+  private rivalDistance = 0
+  private rival: PlayerCar | null = null
+  private challengeDone = false
+  private challengeProgress = 0
+  private shadowTimer = 1
   private traffic: TrafficCar[] = []
   private variants: TrafficVariant[] = []
   private coins: Coin[] = []
@@ -101,6 +137,8 @@ export class GameEngine {
   private coinGlow!: THREE.Points
   private sparks: Spark[] = []
   private sparkGeo!: THREE.BufferGeometry
+  private obstacleMesh!: THREE.InstancedMesh
+  private obstacles: Array<{ x: number; z: number; active: boolean }> = []
   private dummy = new THREE.Object3D()
 
   private raf = 0
@@ -116,9 +154,14 @@ export class GameEngine {
   private width = 1
   private height = 1
   private disposed = false
+  // Post-processing: speed blur -> selective bloom -> ACES filmic output.
+  private composer: EffectComposer | null = null
+  private bloomPass: UnrealBloomPass | null = null
+  private speedBlurPass: ShaderPass | null = null
+  private rivalToken = 0
 
   phase: Phase = 'menu'
-  private controls: Record<Control, boolean> = { left: false, right: false, brake: false, boost: false }
+  private controls: Record<Control, boolean> = { left: false, right: false, brake: false, boost: false, gas: false }
 
   // Run state (public so tooling can inspect a run; treat as read-only).
   speed = 0
@@ -173,6 +216,7 @@ export class GameEngine {
     this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     this.initRenderer()
     this.initScene()
+    this.initPost()
     this.initPools()
     this.enterMenu()
     window.addEventListener('resize', this.onResize)
@@ -199,13 +243,20 @@ export class GameEngine {
     this.baseDpr = Math.min(window.devicePixelRatio || 1, this.lowPower ? 1 : 1.35)
     this.renderer.setPixelRatio(this.baseDpr)
     this.renderer.setSize(this.width, this.height)
+    // ACES filmic tone mapping keeps highlight detail in the sky; the final
+    // OutputPass applies it after bloom in the post chain.
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = 1.0
+    this.renderer.toneMappingExposure = 1.05
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
-    // Soft shadows for vehicles on the road (low-res for mobile performance).
+    // Soft shadows from the low sun (PCF soft filtering on every device).
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
     this.renderer.shadowMap.autoUpdate = false
+    if (this.lowPower) {
+      // Phones start one quality step lower; adaptive quality brings it back up on fast devices.
+      this.qualityLevel = 1
+      this.renderer.setPixelRatio(Math.max(0.5, this.baseDpr * 0.85))
+    }
     const canvas = this.renderer.domElement
     canvas.className = 'game-canvas__el'
     canvas.setAttribute('aria-hidden', 'true')
@@ -219,14 +270,15 @@ export class GameEngine {
     this.camera.position.copy(this.camPos)
     this.camera.lookAt(this.camLook)
 
-    // Night-city environment (baked once into a prefiltered map): neon and
-    // lamp colours reflect in the car paint and glass at no per-frame cost.
+    // Dusk environment (baked once into a prefiltered map): the warm sun and
+    // sky reflect in the clear-coat car paint and glass at no per-frame cost.
     const pmrem = new THREE.PMREMGenerator(this.renderer)
-    this.scene.environment = pmrem.fromEquirectangular(nightEnvTexture()).texture
-    this.scene.environmentIntensity = 0.85
+    this.scene.environment = pmrem.fromEquirectangular(duskEnvTexture(SUN_DIR)).texture
+    this.scene.environmentIntensity = 1.0
     pmrem.dispose()
 
-    this.world = new World(this.scene)
+    // Planar reflection on the wet road at half resolution (lower on phones).
+    this.world = new World(this.scene, this.lowPower ? 0.32 : 0.5)
     this.car = buildPlayerCar()
     // Enable shadow casting for the player car.
     this.car.root.traverse((obj) => {
@@ -236,6 +288,68 @@ export class GameEngine {
       }
     })
     this.scene.add(this.car.root)
+
+    // Rival car for race mode (hidden in other modes); swapped to a high-poly
+    // GLB coupe as soon as the model is ready.
+    this.rival = buildPlayerCar('#4fe8c6')
+    this.rival.root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        obj.castShadow = true
+        obj.receiveShadow = true
+      }
+    })
+    this.rival.root.visible = false
+    this.scene.add(this.rival.root)
+    void this.upgradeRival()
+  }
+
+  /** Swap the boxy rival placeholder for a high-poly GLB model. */
+  private async upgradeRival() {
+    const token = ++this.rivalToken
+    let car: PlayerCar
+    try {
+      car = await buildPlayerCarFromGLB('/assets/vehicles/models/modern_sports_coupe.glb', '#4fe8c6')
+    } catch {
+      return
+    }
+    if (this.disposed || token !== this.rivalToken) return
+    car.root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        obj.castShadow = true
+        obj.receiveShadow = true
+      }
+    })
+    const visible = this.mode === 'race' && this.phase !== 'menu'
+    const old = this.rival
+    if (old) this.scene.remove(old.root)
+    this.rival = car
+    const rz = this.distance - this.rivalDistance
+    this.rival.root.position.set(1.7 + curveOffset(rz), slopeHeight(rz), rz)
+    this.rival.root.rotation.y = Math.atan2(curveDerivative(rz), 1)
+    this.rival.root.rotation.x = -Math.atan2(slopeDerivative(rz), 1)
+    this.rival.root.visible = visible
+    this.scene.add(this.rival.root)
+  }
+
+  /** Post chain: speed blur, selective bloom on HDR lights, ACES output. */
+  private initPost() {
+    const pr = this.renderer.getPixelRatio()
+    const rt = new THREE.WebGLRenderTarget(Math.round(this.width * pr), Math.round(this.height * pr), {
+      type: THREE.HalfFloatType,
+      samples: this.lowPower ? 0 : 4,
+    })
+    const composer = new EffectComposer(this.renderer, rt)
+    composer.setPixelRatio(pr)
+    composer.setSize(this.width, this.height)
+    composer.addPass(new RenderPass(this.scene, this.camera))
+    this.speedBlurPass = new ShaderPass(SpeedBlurShader)
+    composer.addPass(this.speedBlurPass)
+    // Threshold 1.0: only HDR emissive pixels (lamps, neon, fire, sun, nitro)
+    // glow; lit surfaces stay below the threshold.
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(this.width, this.height), 0.4, 0.6, 1.0)
+    composer.addPass(this.bloomPass)
+    composer.addPass(new OutputPass())
+    this.composer = composer
   }
 
   private initPools() {
@@ -304,7 +418,19 @@ export class GameEngine {
     // Collision sparks.
     const sgeo = new THREE.BufferGeometry()
     sgeo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(SPARK_POOL * 3), 3))
-    this.sparkGeo = sgeo
+    // Obstacle pool: cones and barriers along the road.
+    const obsGeo = new THREE.BoxGeometry(0.6, 0.8, 0.6)
+    const obsMat = new THREE.MeshStandardMaterial({
+      color: '#555',
+      roughness: 0.9,
+      metalness: 0.05,
+    })
+    this.obstacleMesh = new THREE.InstancedMesh(obsGeo, obsMat, 15)
+    this.obstacleMesh.frustumCulled = false
+    this.obstacleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    this.scene.add(this.obstacleMesh)
+    for (let i = 0; i < 15; i++) this.obstacles.push({ x: 0, z: 0, active: false })
+
     const sparkPoints = new THREE.Points(
       sgeo,
       new THREE.PointsMaterial({
@@ -423,6 +549,24 @@ export class GameEngine {
     this.controls[control] = pressed
   }
 
+  /** Analog steering from the drag pad (-1 left .. 1 right). Pass null to release it. */
+  setAnalogSteer(value: number | null) {
+    this.analogSteer = value === null ? null : clamp(value, -1, 1)
+  }
+
+  setControlScheme(scheme: ControlScheme) {
+    this.controlScheme = scheme
+    if (scheme !== 'drag') this.analogSteer = null
+  }
+
+  getControlScheme() {
+    return this.controlScheme
+  }
+
+  getMode() {
+    return this.mode
+  }
+
   // Public state for multiplayer sync.
   getMultiplayerState() {
     return {
@@ -460,7 +604,7 @@ export class GameEngine {
         }
       })
       // set initial position
-      cloned.root.position.set(p.x, 0, p.z)
+      cloned.root.position.set(p.x + curveOffset(p.z), slopeHeight(p.z), p.z)
       const palette = ['#ff7326', '#4fe8c6', '#ffb347', '#ff6e55', '#6fd6ff', '#ff8fbf', '#b7ffef', '#d4a5ff']
       const color = p.color ?? palette[Math.floor(Math.random() * palette.length)]
       this.remoteCars.set(p.id, { car: cloned, targetX: p.x, targetZ: p.z, targetVx: p.vx, nitro: p.nitro, boosting: p.boosting, boostAmount: p.boostAmount, name: p.name, color })
@@ -491,10 +635,14 @@ export class GameEngine {
   syncRemotePlayers(dt: number) {
     for (const [, entry] of this.remoteCars) {
       // Velocity-based prediction + smooth lerp for smooth movement.
-      const predictedX = entry.targetX + entry.targetVx * dt
       const lerpFactor = 1 - Math.exp(-dt * 12)
-      entry.car.root.position.x += (predictedX - entry.car.root.position.x) * lerpFactor
-      entry.car.root.position.z += (entry.targetZ - entry.car.root.position.z) * lerpFactor
+      const tz = entry.car.root.position.z + (entry.targetZ - entry.car.root.position.z) * lerpFactor
+      entry.car.root.position.z = tz
+      const tx = entry.targetX + entry.targetVx * dt
+      entry.car.root.position.x += (tx + curveOffset(tz) - entry.car.root.position.x) * lerpFactor
+      entry.car.root.position.y = slopeHeight(tz)
+      entry.car.root.rotation.y = Math.atan2(curveDerivative(tz), 1)
+      entry.car.root.rotation.x = -Math.atan2(slopeDerivative(tz), 1)
       // Rotate car based on velocity.
       const vxNorm = Math.max(-1, Math.min(1, entry.targetVx / 12.5))
       entry.car.chassis.rotation.y = -vxNorm * 0.05
@@ -506,6 +654,34 @@ export class GameEngine {
 
   setMuted(muted: boolean) {
     this.audio.setMuted(muted)
+  }
+
+  // Swap the player car to the selected vehicle. GLB models are cached;
+  // if loading fails the builder returns the procedural car instead.
+  async setVehicle(vehicleId: string) {
+    if (this.disposed || vehicleId === this.loadedVehicleId) return
+    const def = getVehicleDefinition(vehicleId as VehicleId)
+    if (!def) return
+    const request = ++this.vehicleRequest
+    this.selectedVehicleId = vehicleId
+    const newCar = await buildPlayerCarFromDefinition(def)
+    // A newer selection arrived while this model was loading: drop this one.
+    if (this.disposed || request !== this.vehicleRequest) return
+    this.scene.remove(this.car.root)
+    this.car = newCar
+    this.car.root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        obj.castShadow = true
+        obj.receiveShadow = true
+      }
+    })
+    this.car.root.position.set(this.playerX, slopeHeight(0), 0)
+    this.scene.add(this.car.root)
+    this.loadedVehicleId = vehicleId
+  }
+
+  getSelectedVehicleId() {
+    return this.selectedVehicleId
   }
 
   uiClick() {
@@ -522,18 +698,24 @@ export class GameEngine {
     this.emitStats(true)
   }
 
-  startRun() {
+  startRun(mode: GameMode = 'endless', challengeId?: string) {
     this.audio.unlock()
     this.audio.play('start')
     this.phase = 'playing'
-    this.controls = { left: false, right: false, brake: false, boost: false }
+    this.controls = { left: false, right: false, brake: false, boost: false, gas: false }
+    this.analogSteer = null
+    this.mode = mode
+    this.challenge = mode === 'challenge' ? (getChallenge(challengeId) ?? dailyChallenge()) : null
     this.resetRun()
     this.emitStats(true)
   }
 
   enterMenu() {
     this.phase = 'menu'
-    this.controls = { left: false, right: false, brake: false, boost: false }
+    this.controls = { left: false, right: false, brake: false, boost: false, gas: false }
+    this.analogSteer = null
+    this.countdown = 0
+    if (this.rival) this.rival.root.visible = false
     this.boosting = false
     this.boostAmount = 0
     this.driftForce = 0
@@ -574,7 +756,12 @@ export class GameEngine {
     this.boostAmount = 0
     this.boostEmpty = false
     this.driftForce = 0
-    this.timeLeft = START_TIME
+    this.countdown = this.mode === 'race' ? RACE.countdown : 0
+    this.raceTime = 0
+    this.rivalDistance = 0
+    this.challengeDone = false
+    this.challengeProgress = 0
+    this.timeLeft = this.mode === 'endless' ? START_TIME : this.challenge ? this.challenge.time : 0
     this.distance = 0
     this.checkpoint = 0
     this.nextCheckpointAt = 600
@@ -595,27 +782,28 @@ export class GameEngine {
     this.gateZ = 0
     this.world.setGate(null)
     this.clearTraffic()
+    this.clearObstacles()
     this.clearCoins()
     this.clearSparks()
     this.clearSmoke()
-    this.car.root.position.set(0, 0, 0)
+    this.car.root.position.set(0, slopeHeight(0), 0)
     this.distanceSinceWave = 0
     this.nextWaveGap = 74
     const starts = [-112, -180, -250, -322]
     for (const z of starts) this.spawnWave(z, 0)
   }
 
-  private endRun() {
+  private endRun(won = false) {
     if (this.phase === 'over') return
     this.phase = 'over'
-    this.timeLeft = 0
+    if (this.mode !== 'race') this.timeLeft = Math.max(0, this.timeLeft)
     this.boosting = false
     this.boostEmpty = true
     this.invuln = 0
     this.gateActive = false
     this.gatePassed = false
     this.world.setGate(null)
-    this.audio.play('over')
+    this.audio.play(won && this.mode !== 'endless' ? 'checkpoint' : 'over')
     const result: RunResult = {
       score: this.currentScore(),
       distance: Math.floor(this.distance),
@@ -623,9 +811,62 @@ export class GameEngine {
       checkpoints: this.checkpoint,
       coins: this.coinsCollected,
       nearMisses: this.nearMisses,
+      mode: this.mode,
+      won,
+      raceTime: this.raceTime,
+      challengeId: this.challenge?.id,
+      challengeTitle: this.challenge?.title,
+      challengeDone: this.challengeDone,
+      challengeProgress: Math.round(this.challengeProgress * 10) / 10,
+      challengeGoal: this.challenge?.goal ?? 0,
     }
     this.emitStats(true)
     this.callbacks.onEnd(result)
+  }
+
+  /** Current challenge progress. Returns true when the goal is reached. */
+  private updateChallenge(): boolean {
+    const c = this.challenge
+    if (!c) return false
+    if (this.challengeDone) return true
+    let value = 0
+    switch (c.kind) {
+      case 'coins':
+        value = this.coinsCollected
+        break
+      case 'nearMiss':
+        value = this.nearMisses
+        break
+      case 'topSpeed':
+        value = this.topSpeed
+        break
+      case 'noCrash':
+        value = c.time - Math.max(0, this.timeLeft)
+        break
+      case 'checkpoints':
+        value = this.checkpoint
+        break
+    }
+    this.challengeProgress = Math.min(c.goal, Math.max(0, value))
+    if (value >= c.goal - 0.001) {
+      this.challengeDone = true
+      return true
+    }
+    return false
+  }
+
+  /** Position the rival car and return the gap (positive = player ahead). */
+  private updateRival() {
+    const raceOn = this.mode === 'race' && this.phase !== 'menu'
+    if (this.rival) {
+      this.rival.root.visible = raceOn
+      if (raceOn) {
+        const z = clamp(this.distance - this.rivalDistance, -220, 30)
+        this.rival.root.position.set(1.7 + curveOffset(z), slopeHeight(z), z)
+        this.rival.root.rotation.y = Math.atan2(curveDerivative(z), 1)
+        this.rival.root.rotation.x = -Math.atan2(slopeDerivative(z), 1)
+      }
+    }
   }
 
   private currentScore() {
@@ -641,6 +882,50 @@ export class GameEngine {
       car.active = false
       car.group.visible = false
     }
+  }
+
+  private clearObstacles() {
+    for (const o of this.obstacles) o.active = false
+  }
+
+  private stepObstacles(dt: number) {
+    const dummy = this.dummy
+    let i = 0
+    for (const o of this.obstacles) {
+      if (!o.active) {
+        dummy.position.set(0, -60, 0)
+        dummy.scale.setScalar(0.0001)
+        dummy.updateMatrix()
+        this.obstacleMesh.setMatrixAt(i++, dummy.matrix)
+        continue
+      }
+      o.z += this.speed * dt
+      if (o.z > DESPAWN_Z) {
+        o.active = false
+        continue
+      }
+      const worldX = o.x + curveOffset(o.z)
+      dummy.position.set(worldX, 0.4 + slopeHeight(o.z), o.z)
+      dummy.rotation.set(-Math.atan2(slopeDerivative(o.z), 1), Math.atan2(curveDerivative(o.z), 1), 0)
+      dummy.scale.setScalar(1)
+      dummy.updateMatrix()
+      this.obstacleMesh.setMatrixAt(i++, dummy.matrix)
+      if (this.phase === 'playing' && this.invuln <= 0) {
+        const playerWorldX = this.playerX + curveOffset(0)
+        const dx = Math.abs(worldX - playerWorldX)
+        const dz = Math.abs(o.z)
+        if (dz < 2.2 && dx < 1.2) {
+          o.active = false
+          this.invuln = 0.6
+          this.collisionShake = 0.6
+          this.speed = Math.max(this.speed * 0.5, 12)
+          this.timeLeft = Math.max(0, this.timeLeft - 2)
+          this.audio.play('crash')
+          this.emitEvent('crash', 'عقبة!', '-2 ثواني', 'red')
+        }
+      }
+    }
+    this.obstacleMesh.instanceMatrix.needsUpdate = true
   }
 
   private clearCoins() {
@@ -667,7 +952,9 @@ export class GameEngine {
       car.passed = true
       car.collided = true
       car.group.visible = true
-      car.group.position.set(car.x, 0, car.z)
+      car.group.position.set(car.x + curveOffset(car.z), slopeHeight(car.z), car.z)
+      car.group.rotation.y = Math.atan2(curveDerivative(car.z), 1)
+      car.group.rotation.x = -Math.atan2(slopeDerivative(car.z), 1)
     }
   }
 
@@ -702,11 +989,23 @@ export class GameEngine {
       car.passed = false
       car.collided = false
       car.group.visible = car.z > CULL_Z
-      car.group.position.set(car.x, 0, car.z)
+      car.group.position.set(car.x + curveOffset(car.z), slopeHeight(car.z), car.z)
+      car.group.rotation.y = Math.atan2(curveDerivative(car.z), 1)
+      car.group.rotation.x = -Math.atan2(slopeDerivative(car.z), 1)
     }
 
     // A short trail of coins leads through the free lane.
     const coinCount = 3 + (Math.random() < 0.5 ? 1 : 0)
+
+    // Occasionally drop an obstacle in one of the occupied lanes.
+    if (Math.random() < 0.45) {
+      const obs = this.obstacles.find((o) => !o.active)
+      if (obs) {
+        obs.active = true
+        obs.x = LANES[others[Math.floor(Math.random() * others.length)]]
+        obs.z = z + rand(0, 10)
+      }
+    }
     let placed = 0
     for (let k = 0; k < coinCount && placed < coinCount; k++) {
       const coin = this.coins.find((c) => !c.active)
@@ -742,22 +1041,53 @@ export class GameEngine {
   /* ------------------------------------------------------------------ */
 
   private stepPlaying(dt: number) {
-    // Timer.
-    this.timeLeft -= dt
-    if (this.timeLeft <= 0) {
-      this.endRun()
+    // Race start countdown: the car waits while the world idles.
+    if (this.countdown > 0) {
+      const before = Math.ceil(this.countdown)
+      this.countdown -= dt
+      const after = Math.ceil(this.countdown)
+      if (after !== before && after > 0) {
+        this.audio.play('click')
+        this.emitEvent('countdown', String(after), 'وجد روحك...', 'cream')
+      }
+      if (this.countdown <= 0) {
+        this.countdown = 0
+        this.audio.play('boost')
+        this.emitEvent('countdown', 'انطلق!', undefined, 'mint')
+      }
+      this.speed = 0
+      this.vx = 0
+      this.boostAmount = 0
+      this.world.update(dt, 0, this.elapsed, 0)
+      this.stepSparks(dt)
       return
     }
-    if (this.timeLeft <= 5.5) {
-      const sec = Math.ceil(this.timeLeft)
-      if (sec !== this.lastTickSecond) {
-        this.lastTickSecond = sec
-        this.audio.play('click')
+
+    // Timer (race mode uses its own clock that counts up).
+    if (this.mode !== 'race') {
+      this.timeLeft -= dt
+      if (this.timeLeft <= 0) {
+        if (this.mode === 'challenge' && this.challenge && this.updateChallenge()) {
+          this.endRun(true)
+        } else {
+          this.endRun(false)
+        }
+        return
+      }
+      if (this.timeLeft <= 5.5) {
+        const sec = Math.ceil(this.timeLeft)
+        if (sec !== this.lastTickSecond) {
+          this.lastTickSecond = sec
+          this.audio.play('click')
+        }
       }
     }
 
-    // Boost / nitro.
+    // Boost / nitro. Manual control needs the gas pedal held for nitro too.
+    const manual = this.controlScheme === 'manual'
+    const gas = !manual || this.controls.gas || this.boosting
     const wantBoost = this.controls.boost
+    if (!this.boosting && this.nitro > 5) this.boostEmpty = false
     if (!wantBoost) this.boostEmpty = false
     if (wantBoost && !this.boosting && !this.boostEmpty && this.nitro > 3) {
       this.boosting = true
@@ -778,13 +1108,17 @@ export class GameEngine {
     const boostTarget = this.boosting ? 1 : 0
     this.boostAmount += (boostTarget - this.boostAmount) * (1 - Math.exp(-dt * 4.2))
 
-    // Throttle. The car accelerates by itself; braking and nitro are the inputs.
+    // Throttle. Auto and drag modes accelerate by themselves; manual mode needs the gas input.
     const cruise = CRUISE + Math.min(this.checkpoint, 8) * 1.0
     const targetSpeed = this.boosting ? BOOST_MAX + Math.min(this.checkpoint, 5) * 0.8 : cruise
     let accelForPitch = 0
     if (this.controls.brake) {
       this.speed = Math.max(13, this.speed - 31 * dt)
       accelForPitch = -1
+    } else if (!gas) {
+      // Gas released: the car coasts down.
+      this.speed = Math.max(14, this.speed - 16 * dt)
+      accelForPitch = -0.4
     } else if (this.speed < targetSpeed) {
       const accel = this.boosting ? 25 : Math.max(5, 13.5 - (this.speed / CRUISE) * 4.2)
       this.speed = Math.min(targetSpeed, this.speed + accel * dt)
@@ -795,8 +1129,9 @@ export class GameEngine {
     }
     this.topSpeed = Math.max(this.topSpeed, this.speed * 3.6)
 
-    // Steering.
-    const steerInput = (this.controls.right ? 1 : 0) - (this.controls.left ? 1 : 0)
+    // Steering. Buttons/keys, or the drag pad's analog value.
+    const keySteer = (this.controls.right ? 1 : 0) - (this.controls.left ? 1 : 0)
+    const steerInput = this.analogSteer !== null ? clamp(this.analogSteer + keySteer, -1, 1) : keySteer
     const steerMax = this.boosting ? 11.2 : this.controls.brake ? 9.6 : 12.8
     const targetVx = steerInput * steerMax
     this.vx += (targetVx - this.vx) * (1 - Math.exp(-dt * 8.5))
@@ -841,6 +1176,7 @@ export class GameEngine {
     if (this.invuln > 0) this.invuln = Math.max(0, this.invuln - dt)
 
     this.stepTraffic(dt)
+    this.stepObstacles(dt)
     if (this.phase !== 'playing') return
     this.stepCoins(dt)
     this.stepGate(dt)
@@ -854,7 +1190,41 @@ export class GameEngine {
       this.nextWaveGap = Math.max(58, 86 - this.checkpoint * 5.2) + rand(0, 17)
     }
 
-    if (this.timeLeft <= 0) this.endRun()
+    // Race: the rival drives at a steady pace; first to the goal wins.
+    if (this.mode === 'race') {
+      this.raceTime += dt
+      const pace = RACE.rivalPace + Math.sin(this.raceTime * 0.55) * 2.4
+      this.rivalDistance += pace * dt
+      // Bump the rival if you drive into it (not in the first second: both cars
+      // start on the same line, and the rival pulls ahead on its own there).
+      const rivalZ = this.distance - this.rivalDistance
+      if (this.raceTime > 1 && this.invuln <= 0 && Math.abs(rivalZ) < 4.2 && Math.abs(this.playerX - 1.7) < 1.9) {
+        this.invuln = 0.8
+        this.collisionShake = 1
+        this.speed = Math.max(this.speed * 0.5, 13)
+        this.vx = (this.playerX < 1.7 ? -1 : 1) * 7
+        this.audio.play('crash')
+        this.emitEvent('crash', 'طرطق!', 'خبطتي فالخصم', 'red')
+      }
+      if (this.distance >= RACE.goal) {
+        this.endRun(true)
+        return
+      }
+      if (this.rivalDistance >= RACE.goal) {
+        this.endRun(false)
+        return
+      }
+    }
+
+    // Challenge: check the goal on every step.
+    if (this.mode === 'challenge' && this.challenge && !this.challengeDone) {
+      if (this.updateChallenge()) {
+        this.audio.play('checkpoint')
+        this.emitEvent('mode', 'التحدي كمل!', this.challenge.title, 'mint')
+        this.endRun(true)
+        return
+      }
+    }
   }
 
   private stepTraffic(dt: number) {
@@ -868,11 +1238,15 @@ export class GameEngine {
         car.group.visible = false
         continue
       }
-      car.group.position.set(car.x, 0, car.z)
+      car.group.position.set(car.x + curveOffset(car.z), slopeHeight(car.z), car.z)
+      car.group.rotation.y = Math.atan2(curveDerivative(car.z), 1)
+      car.group.rotation.x = -Math.atan2(slopeDerivative(car.z), 1)
       // Cars deep in the fog are hidden to save draw calls.
       car.group.visible = car.z > CULL_Z
 
-      const dx = Math.abs(car.x - this.playerX)
+      const carWorldX = car.x + curveOffset(car.z)
+      const playerWorldX = this.playerX + curveOffset(0)
+      const dx = Math.abs(carWorldX - playerWorldX)
       const dz = Math.abs(car.z)
 
       // Collision (with a short grace period after a hit).
@@ -907,8 +1281,12 @@ export class GameEngine {
     for (let i = 0; i < 10; i++) {
       this.emitSmoke(this.playerX + side * 0.7 + rand(-1.1, 1.1), rand(0.4, 1.1), rand(-2.6, -1.2), 0.7, 2.7, rand(0.5, 0.9), 0.4, rand(1.4, 2.8))
     }
-    this.emitEvent('crash', 'طرطق!', `-${COLLISION_PENALTY} ثواني`, 'red')
+    this.emitEvent('crash', 'طرطق!', this.mode === 'race' ? 'خسرتي الوقت' : `-${COLLISION_PENALTY} ثواني`, 'red')
     this.emitStats(true)
+    // The "no crash" challenge ends on the first hit.
+    if (this.mode === 'challenge' && this.challenge?.kind === 'noCrash') {
+      this.endRun(false)
+    }
   }
 
   private onNearMiss(_car: TrafficCar) {
@@ -936,7 +1314,9 @@ export class GameEngine {
         coin.active = false
         continue
       }
-      if (Math.abs(coin.z) < 1.6 && Math.abs(coin.x - this.playerX) < 1.4) {
+      const coinWorldX = coin.x + curveOffset(coin.z)
+      const playerWorldX = this.playerX + curveOffset(0)
+      if (Math.abs(coin.z) < 1.6 && Math.abs(coinWorldX - playerWorldX) < 1.4) {
         coin.active = false
         this.coinsCollected++
         this.bonusScore += 50
@@ -974,12 +1354,13 @@ export class GameEngine {
 
   private onCheckpoint() {
     this.checkpoint++
-    this.timeLeft += CHECKPOINT_BONUS
+    if (this.mode !== 'race') this.timeLeft += CHECKPOINT_BONUS
     this.bonusScore += 500
     this.nitro = Math.min(100, this.nitro + 24)
     this.lastTickSecond = -1
     this.audio.play('checkpoint')
-    this.emitEvent('checkpoint', 'نقطة تفتيش!', `+${CHECKPOINT_BONUS} ثواني · +500 نقطة`, 'mint')
+    const bonus = this.mode === 'race' ? '+500 نقطة' : `+${CHECKPOINT_BONUS} ثواني · +500 نقطة`
+    this.emitEvent('checkpoint', 'نقطة تفتيش!', bonus, 'mint')
     this.nextCheckpointAt += 600 + this.checkpoint * 28
     this.emitStats(true)
   }
@@ -1006,12 +1387,15 @@ export class GameEngine {
     this.steerVis += (0 - this.steerVis) * (1 - Math.exp(-dt * 6))
     this.boostAmount += (0 - this.boostAmount) * (1 - Math.exp(-dt * 5))
     this.world.update(dt, MENU_SPEED, this.elapsed, 0.02)
+    this.stepObstacles(dt)
     this.wheelSpin -= (MENU_SPEED * dt) / 0.37
     for (const car of this.traffic) {
       if (!car.active) continue
       car.z += (MENU_SPEED - car.speed) * dt
       if (car.z > 36) car.z -= TOTAL
-      car.group.position.set(car.x, 0, car.z)
+      car.group.position.set(car.x + curveOffset(car.z), slopeHeight(car.z), car.z)
+      car.group.rotation.y = Math.atan2(curveDerivative(car.z), 1)
+      car.group.rotation.x = -Math.atan2(slopeDerivative(car.z), 1)
       car.group.visible = car.z > CULL_Z
     }
     this.stepSparks(dt)
@@ -1027,6 +1411,7 @@ export class GameEngine {
     this.wheelSpin -= (this.speed * dt) / 0.37
     this.distance += this.speed * dt
     this.world.update(dt, this.speed, this.elapsed, 0.02)
+    this.stepObstacles(dt)
     for (const car of this.traffic) {
       if (!car.active) continue
       car.z += (this.speed - car.speed) * dt
@@ -1035,7 +1420,9 @@ export class GameEngine {
         car.group.visible = false
         continue
       }
-      car.group.position.set(car.x, 0, car.z)
+      car.group.position.set(car.x + curveOffset(car.z), slopeHeight(car.z), car.z)
+      car.group.rotation.y = Math.atan2(curveDerivative(car.z), 1)
+      car.group.rotation.x = -Math.atan2(slopeDerivative(car.z), 1)
     }
     for (const coin of this.coins) {
       if (coin.active) {
@@ -1053,7 +1440,8 @@ export class GameEngine {
   private updateVisuals(dt: number) {
     const playing = this.phase === 'playing'
     const over = this.phase === 'over'
-    this.car.root.position.x = this.playerX
+    this.car.root.position.x = this.playerX + curveOffset(0)
+    this.car.root.position.y = slopeHeight(0)
     const vxNorm = clamp(this.vx / 12.5, -1.15, 1.15)
     const idleBob = this.reducedMotion ? 0 : Math.sin(this.elapsed * 2.2) * 0.008
 
@@ -1105,12 +1493,13 @@ export class GameEngine {
         continue
       }
       const y = 1.05 + Math.sin(this.elapsed * 3.2 + c.phase) * 0.12
-      this.dummy.position.set(c.x, y, c.z)
+      const cx = c.x + curveOffset(c.z)
+      this.dummy.position.set(cx, y, c.z)
       this.dummy.rotation.set(0, this.elapsed * 2.8 + c.phase, 0)
       this.dummy.scale.setScalar(1)
       this.dummy.updateMatrix()
       this.coinMesh.setMatrixAt(i, this.dummy.matrix)
-      glowPos.setXYZ(i, c.x, y, c.z)
+      glowPos.setXYZ(i, cx, y, c.z)
     }
     this.coinMesh.instanceMatrix.needsUpdate = true
     glowPos.needsUpdate = true
@@ -1189,6 +1578,9 @@ export class GameEngine {
       stiff = 5.5
     }
 
+    const roadCenter = curveOffset(0)
+    px += roadCenter
+    lx += roadCenter
     const k = 1 - Math.exp(-dt * stiff)
     this.camPos.x += (px - this.camPos.x) * k
     this.camPos.y += (py - this.camPos.y) * k
@@ -1239,6 +1631,7 @@ export class GameEngine {
       score: this.phase === 'menu' ? 0 : this.currentScore(),
       speed: Math.round(this.speed * 3.6),
       time: Math.max(0, this.timeLeft),
+      timeTotal: this.mode === 'endless' ? START_TIME : this.challenge ? this.challenge.time : 0,
       distance: Math.floor(this.distance),
       checkpoint: this.checkpoint,
       nextCheckpoint: Math.max(0, Math.ceil(this.nextCheckpointAt - this.distance)),
@@ -1248,6 +1641,15 @@ export class GameEngine {
       comboTime: this.combo > 0 ? clamp(this.comboTimer / COMBO_WINDOW, 0, 1) : 0,
       coins: this.coinsCollected,
       topSpeed: Math.round(this.topSpeed),
+      mode: this.mode,
+      countdown: Math.max(0, this.countdown),
+      raceTime: this.raceTime,
+      raceProgress: this.mode === 'race' ? clamp(this.distance / RACE.goal, 0, 1) : 0,
+      rivalGap: this.mode === 'race' ? Math.round(this.distance - this.rivalDistance) : 0,
+      challengeTitle: this.challenge?.title ?? '',
+      challengeProgress: Math.round(this.challengeProgress * 10) / 10,
+      challengeGoal: this.challenge?.goal ?? 0,
+      challengeDone: this.challengeDone,
     }
     this.callbacks.onStats(stats)
   }
@@ -1270,15 +1672,16 @@ export class GameEngine {
       this.perfTime = 0
       this.perfFrames = 0
       const prevLevel = this.qualityLevel
-      if (fps < 40 && this.qualityLevel < 2) {
-        this.qualityLevel++
-      } else if (fps > 55 && this.qualityLevel > 0) {
+      // Never downgrade quality during play; only recover on fast devices.
+      if (fps > 55 && this.qualityLevel > 0) {
         this.qualityLevel--
       }
       if (this.qualityLevel !== prevLevel) {
-        const scales = [1, 0.85, 0.72]
+        const scales = [1, 0.85, 0.72, 0.6]
         const scale = scales[this.qualityLevel]
-        this.renderer.setPixelRatio(Math.max(0.5, this.baseDpr * scale))
+        const pr = Math.max(0.5, this.baseDpr * scale)
+        this.renderer.setPixelRatio(pr)
+        this.composer?.setPixelRatio(pr)
       }
     }
 
@@ -1302,7 +1705,8 @@ export class GameEngine {
       this.syncRemotePlayers(dt)
     }
     this.updateSmoke(dt)
-    this.updateCoinVisuals()
+    if (this.phase !== 'menu') this.updateCoinVisuals()
+    this.updateRival()
 
     this.updateCamera(dt)
     this.audio.update(this.speed / BOOST_MAX, this.boosting, this.phase === 'playing')
@@ -1313,8 +1717,27 @@ export class GameEngine {
       if (this.phase === 'playing') this.emitStats()
     }
 
-    this.renderer.shadowMap.needsUpdate = true
-    this.renderer.render(this.scene, this.camera)
+    // Shadow maps are refreshed at a lower rate than the render loop to save GPU time.
+    this.shadowTimer += dt
+    const shadowEvery = this.qualityLevel >= 2 ? 0.1 : this.lowPower ? 0.05 : 0.033
+    if (this.shadowTimer >= shadowEvery) {
+      this.shadowTimer = 0
+      this.renderer.shadowMap.needsUpdate = true
+    }
+    // Post chain (speed blur, selective bloom, ACES output). The lowest quality
+    // level renders straight to the canvas so very slow devices stay playable.
+    if (this.composer) {
+      if (this.speedBlurPass) {
+        const blur =
+          this.phase === 'menu' || this.phase === 'paused' || this.reducedMotion
+            ? 0
+            : clamp((this.speed - 40) / 50, 0, 1)
+        this.speedBlurPass.uniforms.uStrength.value = blur
+      }
+      this.composer.render(dt)
+    } else {
+      this.renderer.render(this.scene, this.camera)
+    }
   }
 
   private onResize = () => {
@@ -1327,6 +1750,7 @@ export class GameEngine {
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
     this.renderer.setSize(w, h)
+    this.composer?.setSize(w, h)
   }
 
   private onContextLost = (e: Event) => {
@@ -1342,6 +1766,7 @@ export class GameEngine {
     const canvas = this.renderer.domElement
     canvas.removeEventListener('webglcontextlost', this.onContextLost)
     this.audio.dispose()
+    this.composer?.dispose()
     this.renderer.dispose()
     if (canvas.parentElement === this.container) this.container.removeChild(canvas)
     if (import.meta.env.DEV) {
