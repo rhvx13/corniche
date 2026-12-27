@@ -240,7 +240,8 @@ export class GameEngine {
       powerPreference: 'high-performance',
       stencil: false,
     })
-    this.baseDpr = Math.min(window.devicePixelRatio || 1, this.lowPower ? 1 : 1.35)
+    // Keep native phone resolution crisp without paying for an oversized render buffer.
+    this.baseDpr = Math.min(window.devicePixelRatio || 1, this.lowPower ? 1.15 : 1.5)
     this.renderer.setPixelRatio(this.baseDpr)
     this.renderer.setSize(this.width, this.height)
     // ACES filmic tone mapping keeps highlight detail in the sky; the final
@@ -253,9 +254,9 @@ export class GameEngine {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
     this.renderer.shadowMap.autoUpdate = false
     if (this.lowPower) {
-      // Phones start one quality step lower; adaptive quality brings it back up on fast devices.
-      this.qualityLevel = 1
-      this.renderer.setPixelRatio(Math.max(0.5, this.baseDpr * 0.85))
+      // Start phones at native-ish resolution. Reduce only if measured FPS requires it.
+      this.qualityLevel = 0
+      this.renderer.setPixelRatio(this.baseDpr)
     }
     const canvas = this.renderer.domElement
     canvas.className = 'game-canvas__el'
@@ -333,6 +334,10 @@ export class GameEngine {
 
   /** Post chain: speed blur, selective bloom on HDR lights, ACES output. */
   private initPost() {
+    // Mobile GPUs vary widely; bypass half-float post-processing on phones.
+    // The direct renderer path avoids blank frames on devices with limited
+    // render-target support and saves substantial fill-rate/bandwidth.
+    if (this.lowPower) return
     const pr = this.renderer.getPixelRatio()
     const rt = new THREE.WebGLRenderTarget(Math.round(this.width * pr), Math.round(this.height * pr), {
       type: THREE.HalfFloatType,
@@ -1738,7 +1743,17 @@ export class GameEngine {
             : clamp((this.speed - 40) / 50, 0, 1)
         this.speedBlurPass.uniforms.uStrength.value = blur
       }
-      this.composer.render(dt)
+      try {
+        this.composer.render(dt)
+      } catch (error) {
+        // Recover to the direct renderer if a post-processing target is unsupported.
+        console.warn('[Corniche] Post-processing failed; switching to direct rendering.', error)
+        this.composer.dispose()
+        this.composer = null
+        this.speedBlurPass = null
+        this.bloomPass = null
+        this.renderer.render(this.scene, this.camera)
+      }
     } else {
       this.renderer.render(this.scene, this.camera)
     }
