@@ -44,7 +44,7 @@ function loadVehicle(): VehicleId {
 function loadScheme(): ControlScheme {
   try {
     const raw = localStorage.getItem(SCHEME_KEY)
-    if (raw === 'auto' || raw === 'manual' || raw === 'drag') return raw
+    if (raw === 'auto' || raw === 'manual' || raw === 'drag' || raw === 'tilt' || raw === 'onehand') return raw
   } catch {
     // ignore
   }

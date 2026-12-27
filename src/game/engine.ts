@@ -675,7 +675,7 @@ export class GameEngine {
         obj.receiveShadow = true
       }
     })
-    this.car.root.position.set(this.playerX, slopeHeight(0), 0)
+    this.car.root.position.set(this.playerX + curveOffset(0), slopeHeight(0), 0)
     this.scene.add(this.car.root)
     this.loadedVehicleId = vehicleId
   }
@@ -786,7 +786,7 @@ export class GameEngine {
     this.clearCoins()
     this.clearSparks()
     this.clearSmoke()
-    this.car.root.position.set(0, slopeHeight(0), 0)
+    this.car.root.position.set(curveOffset(0), slopeHeight(0), 0)
     this.distanceSinceWave = 0
     this.nextWaveGap = 74
     const starts = [-112, -180, -250, -322]
@@ -1442,6 +1442,10 @@ export class GameEngine {
     const over = this.phase === 'over'
     this.car.root.position.x = this.playerX + curveOffset(0)
     this.car.root.position.y = slopeHeight(0)
+    this.car.root.position.z = 0
+    // Align the car with the road tangent at the player's position.
+    this.car.root.rotation.y = Math.atan2(curveDerivative(0), 1)
+    this.car.root.rotation.x = -Math.atan2(slopeDerivative(0), 1)
     const vxNorm = clamp(this.vx / 12.5, -1.15, 1.15)
     const idleBob = this.reducedMotion ? 0 : Math.sin(this.elapsed * 2.2) * 0.008
 
