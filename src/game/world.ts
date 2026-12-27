@@ -25,8 +25,8 @@ import {
 import { combine, type Part } from './vehicles'
 
 export const TOTAL = 480
-const SEG_LEN = 120
-const SEG_COUNT = 4
+const SEG_LEN = 30
+const SEG_COUNT = 16
 const SCENERY_WRAP = 70
 const ROAD_WRAP = 90
 
