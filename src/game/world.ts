@@ -24,6 +24,7 @@ import {
   signTexture,
 } from './textures'
 import { combine, type Part } from './vehicles'
+import { buildPlayerCarFromDefinition, getVehicleDefinition, type VehicleId } from './vehicleCatalogue'
 
 export const TOTAL = 480
 const SEG_LEN = 10
@@ -501,7 +502,8 @@ export class World {
       0.12,
     )
 
-    const roadGeo = new THREE.BoxGeometry(14.4, 0.2, SEG_LEN)
+    const roadGeo = new THREE.PlaneGeometry(14.4, SEG_LEN)
+    roadGeo.rotateX(-Math.PI / 2)
     const walkLeft = new THREE.BoxGeometry(5.0, 0.28, SEG_LEN)
     const walkRight = new THREE.BoxGeometry(6.0, 0.28, SEG_LEN)
     const curbGeo = new THREE.BoxGeometry(0.24, 0.32, SEG_LEN)
@@ -551,7 +553,7 @@ export class World {
     for (let i = 0; i < SEG_COUNT; i++) {
       const group = new THREE.Group()
       const road = new THREE.Mesh(roadGeo, roadMat)
-      road.position.y = -0.1
+      road.position.y = 0.006
       road.receiveShadow = true
       const left = new THREE.Mesh(walkLeft, paveMat)
       left.position.set(-9.7, 0, 0)
@@ -1176,36 +1178,27 @@ export class World {
     ]
     slots.forEach((p, i) => this.streetVehicles.push(this.makeParkedCar(p.x, p.z, i)))
 
-    // Downloadable CC0 Y-up GLBs are loaded as ambient parked cars. These are
-    // generic models that fit the Moroccan city traffic mix; procedural cars
-    // stay in place when the WebView is offline or cross-origin loading fails.
-    const loader = new GLTFLoader()
-    const remote = [
-      { index: 0, url: 'https://tevy.dev/models/hatchback/v1/lod2.glb', scale: 1.0 },
-      { index: 1, url: 'https://www.getcarve.app/assets/car-hatchback-sports.glb', scale: 1.35 },
+    // Replace every temporary parked-car placeholder with a bundled local GLB.
+    // Local files work offline and do not depend on third-party CORS or uptime.
+    const localModels: { index: number; id: VehicleId }[] = [
+      { index: 0, id: 'dacia_logan_inspired_sedan' },
+      { index: 1, id: 'classic_1970_sedan' },
+      { index: 2, id: 'modern_sports_coupe' },
     ]
-    for (const item of remote) {
-      void loader.loadAsync(item.url).then((gltf) => {
+    for (const item of localModels) {
+      const definition = getVehicleDefinition(item.id)
+      if (!definition) continue
+      void buildPlayerCarFromDefinition(definition).then((vehicle) => {
         const current = this.streetVehicles[item.index]
         if (!current) return
         this.scene.remove(current.root)
-        const model = gltf.scene
-        model.updateMatrixWorld(true)
-        const bounds = new THREE.Box3().setFromObject(model)
-        const size = bounds.getSize(new THREE.Vector3())
-        const center = bounds.getCenter(new THREE.Vector3())
-        const modelScale = 4.2 / Math.max(0.1, size.x, size.z)
-        model.scale.setScalar(modelScale)
-        model.position.set(
-          -center.x * modelScale,
-          -bounds.min.y * modelScale,
-          -center.z * modelScale,
+        const root = vehicle.root
+        const yawOffset = current.x > 0 ? -Math.PI / 2 : Math.PI / 2
+        root.position.set(
+          current.x + curveOffset(current.z),
+          slopeHeight(current.z),
+          current.z,
         )
-
-        const root = new THREE.Group()
-        root.add(model)
-        const yawOffset = size.x > size.z ? Math.PI / 2 : 0
-        root.position.set(current.x + curveOffset(current.z), slopeHeight(current.z), current.z)
         root.rotation.y = Math.atan2(curveDerivative(current.z), 1) + yawOffset
         root.traverse((obj) => {
           const mesh = obj as THREE.Mesh
@@ -1215,9 +1208,9 @@ export class World {
           }
         })
         this.scene.add(root)
-        this.streetVehicles[item.index] = { ...current, root, scale: modelScale, yawOffset }
-      }).catch(() => {
-        // The fallback sedan remains visible without network access.
+        this.streetVehicles[item.index] = { ...current, root, scale: 1, yawOffset }
+      }).catch((error) => {
+        console.error(`Could not load parked vehicle ${item.id}`, error)
       })
     }
   }
