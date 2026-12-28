@@ -139,6 +139,7 @@ export class GameEngine {
   private sparks: Spark[] = []
   private sparkGeo!: THREE.BufferGeometry
   private obstacleMesh!: THREE.InstancedMesh
+  private obstacleStripeMesh!: THREE.InstancedMesh
   private obstacles: Array<{ x: number; z: number; active: boolean }> = []
   private dummy = new THREE.Object3D()
 
@@ -466,17 +467,30 @@ export class GameEngine {
     sgeo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(SPARK_POOL * 3), 3))
     // Keep a direct reference: updateCoinVisuals writes spark positions every frame.
     this.sparkGeo = sgeo
-    // Obstacle pool: cones and barriers along the road.
-    const obsGeo = new THREE.BoxGeometry(0.6, 0.8, 0.6)
+    // Reflective orange road cones replace the old featureless grey cubes.
+    const obsGeo = new THREE.ConeGeometry(0.34, 0.95, 12, 2)
     const obsMat = new THREE.MeshStandardMaterial({
-      color: '#555',
-      roughness: 0.9,
-      metalness: 0.05,
+      color: '#f27628',
+      roughness: 0.68,
+      metalness: 0.06,
+      emissive: '#8a2d08',
+      emissiveIntensity: 0.16,
+    })
+    const stripeGeo = new THREE.CylinderGeometry(0.15, 0.19, 0.11, 12)
+    const stripeMat = new THREE.MeshStandardMaterial({
+      color: '#fff0d2',
+      roughness: 0.38,
+      metalness: 0.08,
+      emissive: '#8e8064',
+      emissiveIntensity: 0.08,
     })
     this.obstacleMesh = new THREE.InstancedMesh(obsGeo, obsMat, 15)
-    this.obstacleMesh.frustumCulled = false
-    this.obstacleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-    this.scene.add(this.obstacleMesh)
+    this.obstacleStripeMesh = new THREE.InstancedMesh(stripeGeo, stripeMat, 15)
+    for (const mesh of [this.obstacleMesh, this.obstacleStripeMesh]) {
+      mesh.frustumCulled = false
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+      this.scene.add(mesh)
+    }
     for (let i = 0; i < 15; i++) this.obstacles.push({ x: 0, z: 0, active: false })
 
     const sparkPoints = new THREE.Points(
@@ -972,7 +986,9 @@ export class GameEngine {
         dummy.position.set(0, -60, 0)
         dummy.scale.setScalar(0.0001)
         dummy.updateMatrix()
-        this.obstacleMesh.setMatrixAt(i++, dummy.matrix)
+        this.obstacleMesh.setMatrixAt(i, dummy.matrix)
+        this.obstacleStripeMesh.setMatrixAt(i, dummy.matrix)
+        i++
         continue
       }
       o.z += this.speed * dt
@@ -981,11 +997,16 @@ export class GameEngine {
         continue
       }
       const worldX = o.x + curveOffset(o.z)
-      dummy.position.set(worldX, 0.4 + slopeHeight(o.z), o.z)
+      const baseY = 0.475 + slopeHeight(o.z)
+      dummy.position.set(worldX, baseY, o.z)
       dummy.rotation.set(-Math.atan2(slopeDerivative(o.z), 1), Math.atan2(curveDerivative(o.z), 1), 0)
       dummy.scale.setScalar(1)
       dummy.updateMatrix()
-      this.obstacleMesh.setMatrixAt(i++, dummy.matrix)
+      this.obstacleMesh.setMatrixAt(i, dummy.matrix)
+      dummy.position.y = baseY + 0.62
+      dummy.updateMatrix()
+      this.obstacleStripeMesh.setMatrixAt(i, dummy.matrix)
+      i++
       if (this.phase === 'playing' && this.invuln <= 0) {
         const dx = Math.abs(o.x - this.playerX)
         const dz = Math.abs(o.z)
@@ -1001,6 +1022,7 @@ export class GameEngine {
       }
     }
     this.obstacleMesh.instanceMatrix.needsUpdate = true
+    this.obstacleStripeMesh.instanceMatrix.needsUpdate = true
   }
 
   private clearCoins() {
