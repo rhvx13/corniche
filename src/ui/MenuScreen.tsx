@@ -18,6 +18,7 @@ import {
   MODE_LABELS,
   type ControlScheme,
   type GameMode,
+  type GraphicsPreset,
 } from '../game/modes'
 import type { Best, Control } from '../game/types'
 import { VEHICLE_CATALOGUE, type VehicleId } from '../game/vehicleCatalogue'
@@ -45,6 +46,10 @@ interface Props {
   dailyChallengeId: string
   controlScheme: ControlScheme
   onControlSchemeChange: (scheme: ControlScheme) => void
+  graphicsPreset: GraphicsPreset
+  onGraphicsPresetChange: (preset: GraphicsPreset) => void
+  cameraHeight: number
+  onCameraHeightChange: (height: number) => void
   records: ModeRecords
   keyMap?: Record<string, Control>
   onKeyMapChange?: (map: Record<string, Control>) => void
@@ -75,6 +80,10 @@ export function MenuScreen({
   dailyChallengeId,
   controlScheme,
   onControlSchemeChange,
+  graphicsPreset,
+  onGraphicsPresetChange,
+  cameraHeight,
+  onCameraHeightChange,
   records,
   keyMap,
   onKeyMapChange,
@@ -259,6 +268,32 @@ export function MenuScreen({
             ))}
           </select>
         </div>
+
+        <details className="menu-settings">
+          <summary>إعدادات القيادة والجودة</summary>
+          <div className="menu-settings-grid">
+            <label>
+              <span>جودة الرسومات</span>
+              <select value={graphicsPreset} onChange={(e) => onGraphicsPresetChange(e.target.value as GraphicsPreset)}>
+                <option value="high">عالية</option>
+                <option value="balanced">متوازنة</option>
+                <option value="performance">أداء أسرع</option>
+              </select>
+            </label>
+            <label>
+              <span>ارتفاع الكاميرا</span>
+              <input
+                type="range"
+                min="0"
+                max="1.5"
+                step="0.1"
+                value={cameraHeight}
+                onChange={(e) => onCameraHeightChange(Number(e.target.value))}
+              />
+            </label>
+          </div>
+          <p className="menu-hint">الجودة العالية كتستعمل أقصى وضوح مناسب للجهاز، والجودة كتتكيّف تلقائياً للحفاظ على سلاسة اللعب.</p>
+        </details>
 
         <div className="menu-cta">
           <button type="button" className="btn btn--primary btn--hero" onClick={onStart} autoFocus>

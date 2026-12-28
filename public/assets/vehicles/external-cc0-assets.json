@@ -23,6 +23,28 @@
       "triangles": 19408,
       "fileSize": "1.9 MB",
       "notes": "Static textured PBR coupe; wheels share the body mesh, so split wheel geometry before animating."
+    },
+    {
+      "id": "tevy_five_door_hatchback_lod2",
+      "name": "Five-Door Hatchback (generic city-car silhouette)",
+      "format": "glb",
+      "runtimeUrl": "https://tevy.dev/models/hatchback/v1/lod2.glb",
+      "sourcePage": "https://tevy.dev/models/hatchback",
+      "license": "CC0-1.0",
+      "triangles": 4086,
+      "fileSize": "76 KB",
+      "notes": "Remote optional asset used for parked city cars; it is generic and is not advertised as a Dacia, Renault, or Peugeot model."
+    },
+    {
+      "id": "kenney_sports_hatchback",
+      "name": "Sports Hatchback",
+      "format": "glb",
+      "runtimeUrl": "https://www.getcarve.app/assets/car-hatchback-sports.glb",
+      "sourcePage": "https://www.getcarve.app/assets/car-hatchback-sports",
+      "license": "CC0-1.0",
+      "triangles": 2080,
+      "fileSize": "71 KB",
+      "notes": "Optional parked-car model, Y-up, static mesh. Confirm CORS/network loading at runtime; procedural parked car is fallback."
     }
   ],
   "roads": [
@@ -50,6 +72,70 @@
       "url": "https://mint.gg/free-3d-road-models",
       "license": "CC0-1.0",
       "notes": "Modular road pieces and intersections; validate dimensions and orientation before integrating."
+    },
+    {
+      "name": "CC0 city buildings and streets",
+      "url": "https://kkyqr.itch.io/low-poly-city-kit",
+      "license": "CC0-1.0",
+      "notes": "207 low-poly GLB models, suitable for extending city blocks."
+    },
+    {
+      "name": "Road tiles, bends and traffic signal kit",
+      "url": "https://vinish.dev/free-3d-models/city-kit",
+      "license": "CC-BY-4.0",
+      "notes": "10 modular GLB assets including straight road, crossroads, T-junction, 90-degree bend and traffic signal; attribution required."
+    }
+  ],
+  "pedestrians": [
+    {
+      "id": "tevy_casual_walker_lod2",
+      "name": "Casual Walker",
+      "runtimeUrl": "https://tevy.dev/models/casual-walker/v1/lod2.glb",
+      "sourcePage": "https://tevy.dev/models/casual-walker",
+      "license": "CC0-1.0",
+      "triangles": 1799,
+      "fileSize": "244 KB",
+      "animations": [
+        "idle",
+        "walk",
+        "wave",
+        "look_around"
+      ]
+    },
+    {
+      "id": "tevy_hiker_lod2",
+      "name": "Hiker",
+      "runtimeUrl": "https://tevy.dev/models/hiker/v1/lod2.glb",
+      "sourcePage": "https://tevy.dev/models/hiker",
+      "license": "CC0-1.0",
+      "triangles": 1800,
+      "fileSize": "246 KB",
+      "animations": [
+        "idle",
+        "walk",
+        "wave",
+        "look_around"
+      ]
+    }
+  ],
+  "moroccanVehicleReferences": [
+    {
+      "name": "Dacia Logan Low Poly",
+      "sourcePage": "https://sketchfab.com/3d-models/dacia-logan-low-poly-aedc2d2f43fb40639d17b77f3f5c8d47",
+      "license": "CC-BY",
+      "notes": "Exact branded Dacia Logan model; attribution required. The GLB binary was not downloaded into this repository, so it is documented as a manual import candidate rather than falsely marked as bundled."
+    },
+    {
+      "name": "Dacia Logan",
+      "sourcePage": "https://sketchfab.com/3d-models/dacia-logan-22d04d5ff4e7439e826c86d8a2931fa1",
+      "license": "CC-BY",
+      "notes": "Exact model with downloadable exterior/interior according to the source page; check author attribution before redistribution."
+    },
+    {
+      "name": "Renault Logan",
+      "sourcePage": "https://sketchfab.com/3d-models/renault-logan-f5ae16799df040d88ad155fb3fc7aacb",
+      "license": "CC-BY",
+      "notes": "Model reference; attribution required and file not bundled."
     }
   ]
 }

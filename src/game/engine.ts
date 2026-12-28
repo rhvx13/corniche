@@ -15,6 +15,7 @@ import {
   getChallenge,
   type ChallengeDef,
   type ControlScheme,
+  type GraphicsPreset,
   type GameMode,
 } from './modes'
 import { buildPlayerCar, createTrafficVariants, type PlayerCar, type TrafficVariant } from './vehicles'
@@ -150,6 +151,8 @@ export class GameEngine {
   private perfFrames = 0
   private qualityLevel = 0
   private baseDpr = 1
+  private graphicsPreset: GraphicsPreset = 'high'
+  private cameraHeightOffset = 0.35
   private smokeAcc = 0
   private smoke: SmokePuff[] = []
   private width = 1
@@ -662,6 +665,32 @@ export class GameEngine {
 
   setMuted(muted: boolean) {
     this.audio.setMuted(muted)
+  }
+
+  /** Player-selectable render preset. Adaptive FPS scaling remains enabled. */
+  setGraphicsPreset(preset: GraphicsPreset) {
+    this.graphicsPreset = preset
+    const deviceDpr = window.devicePixelRatio || 1
+    const cap = preset === 'high'
+      ? (this.lowPower ? 1.5 : 2.0)
+      : preset === 'balanced'
+        ? (this.lowPower ? 1.2 : 1.5)
+        : (this.lowPower ? 0.95 : 1.1)
+    this.baseDpr = Math.min(deviceDpr, cap)
+    this.qualityLevel = preset === 'performance' ? 1 : 0
+    const scale = [1, 0.88, 0.76, 0.64][this.qualityLevel]
+    const pixelRatio = Math.max(0.65, this.baseDpr * scale)
+    this.renderer.setPixelRatio(pixelRatio)
+    this.renderer.setSize(this.width, this.height)
+    this.composer?.setPixelRatio(pixelRatio)
+    this.composer?.setSize(this.width, this.height)
+    this.renderer.shadowMap.enabled = preset !== 'performance'
+    this.renderer.shadowMap.needsUpdate = true
+  }
+
+  /** Adjust the follow camera height from the in-game settings panel. */
+  setCameraHeight(value: number) {
+    this.cameraHeightOffset = clamp(value, 0, 1.5)
   }
 
   // Swap the player car to the selected vehicle. GLB models are cached;
@@ -1592,6 +1621,8 @@ export class GameEngine {
       fov = 58 + speedRatio * 4 + this.boostAmount * 7
       stiff = 5.5
     }
+
+    py += this.cameraHeightOffset
 
     const roadCenter = curveOffset(0)
     px += roadCenter

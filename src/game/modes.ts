@@ -1,6 +1,8 @@
 export type GameMode = 'endless' | 'race' | 'challenge'
 export type ControlScheme = 'auto' | 'manual' | 'drag' | 'tilt' | 'onehand'
 
+export type GraphicsPreset = 'performance' | 'balanced' | 'high'
+
 export const MODE_LABELS: Record<GameMode, string> = {
   endless: 'طرقة حرة',
   race: 'سباق',
