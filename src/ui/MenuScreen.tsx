@@ -261,7 +261,7 @@ export function MenuScreen({
             onChange={(e) => onVehicleChange?.(e.target.value as VehicleId)}
             aria-label="اختر السيارة"
           >
-            {VEHICLE_CATALOGUE.map((v) => (
+            {VEHICLE_CATALOGUE.filter((v) => v.source !== 'procedural').map((v) => (
               <option key={v.id} value={v.id}>
                 {v.displayName}
               </option>
