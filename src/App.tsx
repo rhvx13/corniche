@@ -659,8 +659,9 @@ export function App() {
 
       {!ready && !error && <Loader />}
 
-      // Multiplayer overlay
-      {multiMode && (
+      {/* Multiplayer overlay is only shown in the multiplayer menu/lobby.
+          It must never cover the live 3D driving scene or the result screen. */}
+      {multiMode && phase === 'menu' && (
         <div className="overlay overlay--multi" style={{ position: 'absolute', inset: 0, background: 'rgba(5, 11, 24, 0.8)' }}>
           {multiScreen === 'menu' && (
             <div style={{ padding: '2rem', color: '#fff' }}>
