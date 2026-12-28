@@ -36,6 +36,10 @@ const DEFAULT_RECORDS: ModeRecords = { raceBest: null, challenges: {} }
 function loadVehicle(): VehicleId {
   try {
     const raw = localStorage.getItem(VEHICLE_KEY)
+    if (raw === 'procedural_default') {
+      localStorage.setItem(VEHICLE_KEY, DEFAULT_VEHICLE)
+      return DEFAULT_VEHICLE
+    }
     if (raw && VEHICLE_CATALOGUE.some((v) => v.id === raw)) return raw as VehicleId
   } catch {
     // Storage can be blocked; fall back to the procedural car.
