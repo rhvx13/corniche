@@ -29,7 +29,8 @@ import { SUN_DIR, TOTAL, World, curveOffset, curveDerivative, slopeHeight, slope
 const LANES = [-5.1, -1.7, 1.7, 5.1]
 const LANE_SPEEDS = [16.5, 14.5, 17.5, 15.5]
 const MAX_X = 5.95
-const PLAYER_HALF_W = 0.96
+const PLAYER_HALF_W = 0.82
+const START_COLLISION_GRACE = 2.2
 const PLAYER_HALF_L = 2.02
 const START_TIME = 42
 const CHECKPOINT_BONUS = 10
@@ -279,7 +280,7 @@ export class GameEngine {
     pmrem.dispose()
 
     // Planar reflection on the wet road at half resolution (lower on phones).
-    this.world = new World(this.scene, this.lowPower ? 0.32 : 0.5)
+    this.world = new World(this.scene, this.lowPower ? 0 : 0.5)
     this.car = buildPlayerCar()
     // Enable shadow casting for the player car.
     this.car.root.traverse((obj) => {
@@ -776,7 +777,9 @@ export class GameEngine {
     this.comboTimer = 0
     this.nearMisses = 0
     this.topSpeed = 18 * 3.6
-    this.invuln = 0
+    // Give the player a short safe launch window and prevent overlapping
+    // adjacent centre-lane traffic from causing an unavoidable first crash.
+    this.invuln = START_COLLISION_GRACE
     this.collisionShake = 0
     this.coinChain = 0
     this.coinChainTimer = 0
@@ -1255,7 +1258,7 @@ export class GameEngine {
       const dz = Math.abs(car.z)
 
       // Collision (with a short grace period after a hit).
-      if (!car.collided && this.invuln <= 0 && dz < car.halfL + PLAYER_HALF_L - 0.18 && dx < car.halfW + PLAYER_HALF_W - 0.12) {
+      if (!car.collided && this.invuln <= 0 && dz < car.halfL + PLAYER_HALF_L - 0.18 && dx < Math.max(1.15, car.halfW + PLAYER_HALF_W - 0.24)) {
         car.collided = true
         this.onCollision(car)
         if (this.phase !== 'playing') return
