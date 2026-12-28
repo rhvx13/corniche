@@ -206,8 +206,8 @@ export class GameEngine {
   private nextWaveGap = 76
 
   // Camera.
-  private camPos = new THREE.Vector3(-2.8, 2.35, 8.0)
-  private camLook = new THREE.Vector3(1.6, 1.05, -1.0)
+  private camPos = new THREE.Vector3(-2.8, 3.9, 9.4)
+  private camLook = new THREE.Vector3(1.0, 1.35, -2.8)
   private curFov = 46
 
   constructor(container: HTMLElement, callbacks: EngineCallbacks) {
@@ -1553,13 +1553,14 @@ export class GameEngine {
         lz = -1.2
         fov = 50
       } else {
-        px = -2.8 + Math.sin(t * 0.22) * 0.28
-        py = 2.35 + Math.sin(t * 0.37) * 0.06
-        pz = 8.0
-        lx = 1.6 + Math.sin(t * 0.19) * 0.12
-        ly = 1.05
-        lz = -1.0
-        fov = 46
+        // Raised cinematic menu camera: show the full car, road and coastal skyline.
+        px = -2.8 + Math.sin(t * 0.18) * 0.22
+        py = 3.9 + Math.sin(t * 0.25) * 0.05
+        pz = 9.4
+        lx = 1.0 + Math.sin(t * 0.16) * 0.1
+        ly = 1.35
+        lz = -2.8
+        fov = 48
       }
       stiff = 2.2
     } else if (over) {
@@ -1574,21 +1575,21 @@ export class GameEngine {
     } else if (narrow) {
       // Portrait phones: pull back and keep the car fully in frame in every lane.
       px = this.playerX * 0.55
-      py = 3.15 + speedRatio * 0.08
-      pz = 8.75 + speedRatio * 0.9 + this.boostAmount * 0.9
+      py = 4.05 + speedRatio * 0.08
+      pz = 9.4 + speedRatio * 0.85 + this.boostAmount * 0.85
       lx = this.playerX * 0.88
-      ly = 0.98
-      lz = -7.4 - speedRatio * 4.4 - this.boostAmount * 2.0
-      fov = 66 + speedRatio * 5 + this.boostAmount * 8
+      ly = 1.3
+      lz = -7.8 - speedRatio * 4.1 - this.boostAmount * 1.8
+      fov = 62 + speedRatio * 4 + this.boostAmount * 6
       stiff = 5.5
     } else {
       px = this.playerX * 0.62
-      py = 3.02 + speedRatio * 0.08
-      pz = 7.5 + speedRatio * 0.85 + this.boostAmount * 1.0
+      py = 3.85 + speedRatio * 0.08
+      pz = 8.4 + speedRatio * 0.82 + this.boostAmount * 0.9
       lx = this.playerX * 0.9
-      ly = 1.02
-      lz = -7.2 - speedRatio * 4.6 - this.boostAmount * 2.2
-      fov = 60 + speedRatio * 5 + this.boostAmount * 9
+      ly = 1.28
+      lz = -7.6 - speedRatio * 4.2 - this.boostAmount * 2.0
+      fov = 58 + speedRatio * 4 + this.boostAmount * 7
       stiff = 5.5
     }
 
