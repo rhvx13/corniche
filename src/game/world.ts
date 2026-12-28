@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 
 import asphaltPhoto from '../assets/asphalt.webp'
 import pavingPhoto from '../assets/paving.webp'
@@ -23,10 +24,11 @@ import {
   signTexture,
 } from './textures'
 import { combine, type Part } from './vehicles'
+import { buildPlayerCarFromDefinition, getVehicleDefinition, type VehicleId } from './vehicleCatalogue'
 
 export const TOTAL = 480
-const SEG_LEN = 30
-const SEG_COUNT = 16
+const SEG_LEN = 10
+const SEG_COUNT = 48
 const SCENERY_WRAP = 70
 const ROAD_WRAP = 90
 
@@ -35,10 +37,11 @@ const SUN_ELEVATION = THREE.MathUtils.degToRad(14)
 /** Sun sits over the sea, ahead-left of the driver, so it rakes across the street. */
 const SUN_AZIMUTH = THREE.MathUtils.degToRad(16)
 export function curveOffset(z: number): number {
-  return Math.sin(z * 0.012 + 0.4) * 6.5 + Math.sin(z * 0.027) * 2.5
+  // Broader coastal bends with a smaller S-curve so the road feels less straight.
+  return Math.sin(z * 0.010 + 0.45) * 8.0 + Math.sin(z * 0.023) * 3.4 + Math.sin(z * 0.043 + 1.1) * 0.9
 }
 export function curveDerivative(z: number): number {
-  return 6.5 * 0.012 * Math.cos(z * 0.012 + 0.4) + 2.5 * 0.027 * Math.cos(z * 0.027)
+  return 8.0 * 0.010 * Math.cos(z * 0.010 + 0.45) + 3.4 * 0.023 * Math.cos(z * 0.023) + 0.9 * 0.043 * Math.cos(z * 0.043 + 1.1)
 }
 export function slopeHeight(z: number): number {
   return Math.sin(z * 0.008 + 1.2) * 1.8 + Math.sin(z * 0.019) * 0.9
@@ -178,6 +181,32 @@ function mulberry(seed: number) {
 interface Mover {
   obj: THREE.Object3D
   z: number
+  /** Fixed lateral offset used by distant skyline scenery. */
+  xOffset?: number
+}
+
+interface Pedestrian {
+  root: THREE.Group
+  x: number
+  z: number
+  phase: number
+  mixer: THREE.AnimationMixer | null
+  limbs: THREE.Group[]
+  yawOffset: number
+  groundOffset: number
+}
+
+interface TrafficSignal {
+  lamps: THREE.MeshStandardMaterial[]
+  phaseOffset: number
+}
+
+interface StreetVehicle {
+  root: THREE.Group
+  x: number
+  z: number
+  scale: number
+  yawOffset: number
 }
 
 export class World {
@@ -186,6 +215,9 @@ export class World {
   private road: Mover[] = []
   private blocks: Mover[] = []
   private skyline: Mover[] = []
+  private pedestrians: Pedestrian[] = []
+  private trafficSignals: TrafficSignal[] = []
+  private streetVehicles: StreetVehicle[] = []
   private lamps: { x: number; z: number; side: number; rotY: number }[] = []
   private lampPoles!: THREE.InstancedMesh
   private lampBulbs!: THREE.InstancedMesh
@@ -229,6 +261,8 @@ export class World {
     this.buildSunShafts()
     this.buildFires()
     this.buildSpeedLines()
+    this.buildPedestrians()
+    this.buildStreetVehicles()
     this.update(0, 0, 0, 0)
   }
 
@@ -468,7 +502,8 @@ export class World {
       0.12,
     )
 
-    const roadGeo = new THREE.BoxGeometry(14.4, 0.2, SEG_LEN)
+    const roadGeo = new THREE.PlaneGeometry(14.4, SEG_LEN)
+    roadGeo.rotateX(-Math.PI / 2)
     const walkLeft = new THREE.BoxGeometry(5.0, 0.28, SEG_LEN)
     const walkRight = new THREE.BoxGeometry(6.0, 0.28, SEG_LEN)
     const curbGeo = new THREE.BoxGeometry(0.24, 0.32, SEG_LEN)
@@ -481,8 +516,10 @@ export class World {
       { geo: railGeo, pos: [0, 0.84, 0] as [number, number, number] },
       { geo: railGeo, pos: [0, 0.5, 0] as [number, number, number] },
     ]
-    for (let k = 0; k < 30; k++) {
-      railParts.push({ geo: postGeo, pos: [0, 0.66, -58 + k * 4] as [number, number, number] })
+    const postCount = Math.max(2, Math.ceil(SEG_LEN / 4))
+    for (let k = 0; k < postCount; k++) {
+      const postZ = -SEG_LEN / 2 + ((k + 0.5) * SEG_LEN) / postCount
+      railParts.push({ geo: postGeo, pos: [0, 0.66, postZ] as [number, number, number] })
     }
     const railingGeo = combine(railParts)
 
@@ -516,7 +553,7 @@ export class World {
     for (let i = 0; i < SEG_COUNT; i++) {
       const group = new THREE.Group()
       const road = new THREE.Mesh(roadGeo, roadMat)
-      road.position.y = -0.1
+      road.position.y = 0.006
       road.receiveShadow = true
       const left = new THREE.Mesh(walkLeft, paveMat)
       left.position.set(-9.7, 0, 0)
@@ -529,6 +566,61 @@ export class World {
       const railing = new THREE.Mesh(railingGeo, railMat)
       railing.position.set(-13.25, 0.14, 0)
       group.add(road, left, right, curbL, curbR, railing, makeMarkings())
+
+      // Raised speed humps every few blocks. They sit above the road surface
+      // but stay low enough for player cars and traffic to pass safely.
+      if (i % 5 === 2) {
+        const hump = new THREE.Group()
+        const dark = new THREE.MeshStandardMaterial({ color: '#25272b', roughness: 0.88 })
+        const yellow = new THREE.MeshStandardMaterial({ color: '#ffd15a', roughness: 0.72, emissive: '#7a4a12', emissiveIntensity: 0.18 })
+        const base = new THREE.Mesh(new THREE.BoxGeometry(13.7, 0.12, 0.72), dark)
+        base.position.y = 0.06
+        hump.add(base)
+        for (let stripe = 0; stripe < 7; stripe++) {
+          const mark = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.025, 0.74), yellow)
+          mark.position.set(-5.25 + stripe * 1.75, 0.132, 0)
+          hump.add(mark)
+        }
+        hump.position.set(0, 0.015, 0)
+        group.add(hump)
+      }
+
+      // Crosswalk markings on selected city blocks.
+      if (i % 6 === 1) {
+        const crosswalk = new THREE.Group()
+        const stripeMat = new THREE.MeshStandardMaterial({ color: '#f5ead4', roughness: 0.8 })
+        for (let stripe = 0; stripe < 8; stripe++) {
+          const mark = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.025, 2.8), stripeMat)
+          mark.position.set(-5.5 + stripe * 1.58, 0.018, -SEG_LEN * 0.28)
+          crosswalk.add(mark)
+        }
+        group.add(crosswalk)
+      }
+
+      // Side-mounted Moroccan-style traffic lights; no signal hardware blocks a lane.
+      if (i % 6 === 3) {
+        const signal = new THREE.Group()
+        const poleMat = new THREE.MeshStandardMaterial({ color: '#39414a', metalness: 0.62, roughness: 0.4 })
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.12, 5.3, 8), poleMat)
+        pole.position.set(10.7, 2.65, -SEG_LEN * 0.28)
+        signal.add(pole)
+        const housing = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.42, 0.48), new THREE.MeshStandardMaterial({ color: '#111820', roughness: 0.55 }))
+        housing.position.set(10.7, 5.7, -SEG_LEN * 0.28)
+        signal.add(housing)
+        const lampMats = [
+          new THREE.MeshStandardMaterial({ color: '#4b1515', emissive: '#ff2525', emissiveIntensity: 1.5, roughness: 0.3 }),
+          new THREE.MeshStandardMaterial({ color: '#4a3512', emissive: '#ffbd32', emissiveIntensity: 0.05, roughness: 0.3 }),
+          new THREE.MeshStandardMaterial({ color: '#123d27', emissive: '#22e678', emissiveIntensity: 0.05, roughness: 0.3 }),
+        ]
+        for (let lamp = 0; lamp < 3; lamp++) {
+          const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.145, 10, 8), lampMats[lamp])
+          bulb.position.set(10.7, 6.18 - lamp * 0.45, -SEG_LEN * 0.28 + 0.26)
+          signal.add(bulb)
+        }
+        group.add(signal)
+        this.trafficSignals.push({ lamps: lampMats, phaseOffset: i * 1.7 })
+      }
+
       const z = 30 - i * SEG_LEN
       group.position.set(curveOffset(z), slopeHeight(z), z)
       group.rotation.y = Math.atan2(curveDerivative(z), 1)
@@ -537,28 +629,30 @@ export class World {
       this.road.push({ obj: group, z })
     }
 
-    // Planar reflection on the wet road: a mirror camera renders the scene
-    // each frame, and the puddles / wet film blend it over the asphalt.
-    const reflectW = Math.max(256, Math.round(window.innerWidth * Math.min(window.devicePixelRatio || 1, 1.35) * reflectionScale))
-    const reflectH = Math.max(128, Math.round((window.innerHeight || 1) * Math.min(window.devicePixelRatio || 1, 1.35) * reflectionScale))
-    const reflector = new Reflector(new THREE.PlaneGeometry(14.4, 286), {
-      clipBias: 0.004,
-      textureWidth: reflectW,
-      textureHeight: reflectH,
-      color: 0xb8b0a8,
-      shader: puddleReflectorShader,
-      multisample: 0,
-    })
-    reflector.rotation.x = -Math.PI / 2
-    reflector.position.set(0, 0.008, -113)
-    const rm = reflector.material as THREE.ShaderMaterial
-    rm.transparent = true
-    rm.depthWrite = false
-    rm.uniforms.uPuddleMap.value = puddleMaskTexture()
-    // Share the scroll uniform with the road material so puddles line up.
-    rm.uniforms.uPuddleScroll = this.scroll
-    reflector.renderOrder = 1
-    this.scene.add(reflector)
+    // Planar reflection renders the entire scene a second time. Keep it on
+    // desktop only; on mobile WebViews it can exhaust GPU bandwidth/context
+    // and leave a transparent black canvas when gameplay adds dynamic objects.
+    if (reflectionScale > 0) {
+      const reflectW = Math.max(256, Math.round(window.innerWidth * Math.min(window.devicePixelRatio || 1, 1.35) * reflectionScale))
+      const reflectH = Math.max(128, Math.round((window.innerHeight || 1) * Math.min(window.devicePixelRatio || 1, 1.35) * reflectionScale))
+      const reflector = new Reflector(new THREE.PlaneGeometry(14.4, 286), {
+        clipBias: 0.004,
+        textureWidth: reflectW,
+        textureHeight: reflectH,
+        color: 0xb8b0a8,
+        shader: puddleReflectorShader,
+        multisample: 0,
+      })
+      reflector.rotation.x = -Math.PI / 2
+      reflector.position.set(0, 0.008, -113)
+      const rm = reflector.material as THREE.ShaderMaterial
+      rm.transparent = true
+      rm.depthWrite = false
+      rm.uniforms.uPuddleMap.value = puddleMaskTexture()
+      rm.uniforms.uPuddleScroll = this.scroll
+      reflector.renderOrder = 1
+      this.scene.add(reflector)
+    }
   }
 
   /* ---------------- street lights ---------------- */
@@ -845,6 +939,25 @@ export class World {
       opacity: 0.85,
       fog: true,
     })
+    const balconyMetalMat = new THREE.MeshStandardMaterial({
+      color: '#53657a',
+      roughness: 0.42,
+      metalness: 0.72,
+    })
+    const balconyGlassMat = new THREE.MeshPhysicalMaterial({
+      color: '#9ccbd4',
+      roughness: 0.22,
+      metalness: 0.28,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+    })
+    const balconyUnit = new THREE.BoxGeometry(1, 1, 1)
+    const rooftopTankMat = new THREE.MeshStandardMaterial({
+      color: '#596777',
+      roughness: 0.56,
+      metalness: 0.48,
+    })
     const facadeMats = new Map<number, THREE.ShaderMaterial>()
     const facadeMat = (v: number) => {
       let mat = facadeMats.get(v)
@@ -868,7 +981,7 @@ export class World {
 
     for (let i = 0; i < 20; i++) {
       const group = new THREE.Group()
-      const h = heights[i]
+      const h = heights[i % heights.length]
       const w = 13 + rnd() * 7
       const d = 22 + rnd() * 8
       const frontX = 15.6 + rnd() * 2.2
@@ -888,6 +1001,47 @@ export class World {
       const tier = new THREE.Mesh(roofedBox(tierW, tierH, tierD), mats)
       tier.position.set(frontX + w * 0.28 + tierW / 2, h + tierH / 2, -d * 0.12)
       group.add(tier)
+
+      // Recessed glass balconies and concrete slabs add real depth to the facade.
+      const balconyParts: Part[] = []
+      const glassParts: Part[] = []
+      for (let level = 5.1; level < h - 2.5; level += 5.5) {
+        balconyParts.push(
+          { geo: balconyUnit, pos: [frontX - 0.42, level, 0], scale: [0.86, 0.16, d * 0.82] },
+          { geo: balconyUnit, pos: [frontX - 0.88, level + 0.75, 0], scale: [0.09, 0.07, d * 0.82] },
+        )
+        glassParts.push({
+          geo: balconyUnit,
+          pos: [frontX - 0.88, level + 0.37, 0],
+          scale: [0.035, 0.62, d * 0.76],
+        })
+        for (const zPost of [-d * 0.36, -d * 0.18, 0, d * 0.18, d * 0.36]) {
+          balconyParts.push({
+            geo: balconyUnit,
+            pos: [frontX - 0.88, level + 0.37, zPost],
+            scale: [0.09, 0.74, 0.09],
+          })
+        }
+      }
+      if (balconyParts.length) {
+        const balconyFrame = new THREE.Mesh(combine(balconyParts), balconyMetalMat)
+        balconyFrame.castShadow = true
+        group.add(balconyFrame)
+        const balconyGlass = new THREE.Mesh(combine(glassParts), balconyGlassMat)
+        balconyGlass.renderOrder = 1
+        group.add(balconyGlass)
+      }
+
+      // Rooftop water tank and antenna break up the flat roof silhouette.
+      const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.72, 1.35, 12), rooftopTankMat)
+      tank.position.set(frontX + w * 0.72, h + tierH + 0.7, -d * 0.12)
+      group.add(tank)
+      const antenna = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.025, 0.045, 2.1, 6),
+        balconyMetalMat,
+      )
+      antenna.position.set(frontX + w * 0.72, h + tierH + 2.35, -d * 0.12)
+      group.add(antenna)
 
       // Vertical neon accent on the facade.
       const neonMat = neonMats[i % neonMats.length]
@@ -915,13 +1069,16 @@ export class World {
       aoStrip.renderOrder = 1
       group.add(aoStrip)
 
-      const z = 40 - i * 32
+      const z = 40 - i * (TOTAL / 20)
+      const citySide = i % 2 === 0 ? 1 : -1
+      group.scale.x = citySide
       group.position.set(curveOffset(z), 0.14 + slopeHeight(z), z)
       group.rotation.y = Math.atan2(curveDerivative(z), 1)
       group.rotation.x = -Math.atan2(slopeDerivative(z), 1)
       this.scene.add(group)
       this.blocks.push({ obj: group, z })
     }
+    balconyUnit.dispose()
   }
 
   private buildSkyline() {
@@ -939,9 +1096,9 @@ export class World {
       return mat
     }
     const crowns = ['#4fe8c6', '#ffb347', '#ff6e55']
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 24; i++) {
       const group = new THREE.Group()
-      const h = heights[i]
+      const h = heights[i % heights.length]
       const w = 10 + rnd() * 6
       const d = 13 + rnd() * 8
       const fm = basic((i + 2) % 5)
@@ -956,12 +1113,198 @@ export class World {
         crown.position.set(0, h - 2.5, d / 2 + 0.1)
         group.add(crown)
       }
-      const z = 20 - i * 36
-      group.position.set(curveOffset(z), -0.5 + slopeHeight(z), z)
+      const z = 20 - i * (TOTAL / 24)
+      // Skyline buildings must frame the road, never spawn on its driving lanes.
+      // Alternate both sides and keep a clear buffer beyond the sidewalks.
+      const side = i % 2 === 0 ? -1 : 1
+      const xOffset = side * (30 + (i % 4) * 3.2)
+      group.position.set(curveOffset(z) + xOffset, -0.5 + slopeHeight(z), z)
       group.rotation.y = Math.atan2(curveDerivative(z), 1)
       group.rotation.x = -Math.atan2(slopeDerivative(z), 1)
       this.scene.add(group)
-      this.skyline.push({ obj: group, z: group.position.z })
+      this.skyline.push({ obj: group, z: group.position.z, xOffset })
+    }
+  }
+
+  /* ---------------- pedestrians & parked street vehicles ---------------- */
+
+  private makePedestrian(index: number, x: number, z: number): Pedestrian {
+    const root = new THREE.Group()
+    const shirtColors = ['#315a78', '#8b5a3c', '#526b54', '#6b557c', '#a45c42', '#3d6670']
+    const shirt = new THREE.MeshStandardMaterial({ color: shirtColors[index % shirtColors.length], roughness: 0.86 })
+    const trousers = new THREE.MeshStandardMaterial({ color: index % 2 ? '#293344' : '#45413d', roughness: 0.9 })
+    const skin = new THREE.MeshStandardMaterial({ color: '#bd8a65', roughness: 0.92 })
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.23, 0.62, 8), shirt)
+    torso.position.y = 1.05
+    root.add(torso)
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.145, 10, 8), skin)
+    head.position.y = 1.48
+    root.add(head)
+    const limbs: THREE.Group[] = []
+    const limb = (radius: number, length: number, mat: THREE.Material, px: number, py: number) => {
+      const pivot = new THREE.Group()
+      pivot.position.set(px, py, 0)
+      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.8, radius, length, 6), mat)
+      mesh.position.y = -length * 0.48
+      pivot.add(mesh)
+      root.add(pivot)
+      limbs.push(pivot)
+    }
+    limb(0.095, 0.66, trousers, -0.095, 0.73)
+    limb(0.095, 0.66, trousers, 0.095, 0.73)
+    limb(0.065, 0.55, shirt, -0.23, 1.23)
+    limb(0.065, 0.55, shirt, 0.23, 1.23)
+    const yawOffset = x > 0 ? -Math.PI / 2 : Math.PI / 2
+    root.position.set(x + curveOffset(z), slopeHeight(z), z)
+    root.rotation.y = Math.atan2(curveDerivative(z), 1) + yawOffset
+    this.scene.add(root)
+    return { root, x, z, phase: index * 1.7, mixer: null, limbs, yawOffset, groundOffset: 0 }
+  }
+
+  private buildPedestrians() {
+    const placements = [
+      { x: -10.7, z: -34 }, { x: 10.7, z: -86 },
+      { x: -10.8, z: -158 }, { x: 10.8, z: -226 },
+      { x: -10.7, z: -318 }, { x: 10.7, z: -406 },
+    ]
+    placements.forEach((p, i) => this.pedestrians.push(this.makePedestrian(i, p.x, p.z)))
+
+    // CC0 animated walkers from Tevy. If a network request is blocked or the
+    // device is offline, the lightweight animated procedural pedestrians remain.
+    const loader = new GLTFLoader()
+    const remote = [
+      { index: 0, url: 'https://tevy.dev/models/casual-walker/v1/lod2.glb' },
+      { index: 1, url: 'https://tevy.dev/models/hiker/v1/lod2.glb' },
+    ]
+    for (const item of remote) {
+      void loader.loadAsync(item.url).then((gltf) => {
+        const current = this.pedestrians[item.index]
+        if (!current) return
+        this.scene.remove(current.root)
+        const root = gltf.scene
+        root.updateMatrixWorld(true)
+        const bounds = new THREE.Box3().setFromObject(root)
+        const size = bounds.getSize(new THREE.Vector3())
+        const modelScale = 1.72 / Math.max(0.1, size.y)
+        const groundOffset = -bounds.min.y * modelScale
+        root.scale.setScalar(modelScale)
+        const walkOffset = current.yawOffset
+        root.position.set(
+          current.x + curveOffset(current.z),
+          slopeHeight(current.z) + groundOffset,
+          current.z,
+        )
+        root.rotation.y = Math.atan2(curveDerivative(current.z), 1) + walkOffset
+        const mixer = new THREE.AnimationMixer(root)
+        const walk = gltf.animations.find((clip) => /walk/i.test(clip.name)) ?? gltf.animations[0]
+        if (walk) mixer.clipAction(walk).play()
+        this.scene.add(root)
+        this.pedestrians[item.index] = { ...current, root, mixer, limbs: [], groundOffset }
+      }).catch(() => {
+        // Keep the procedural walker; remote CC0 asset is an optional enhancement.
+      })
+    }
+  }
+
+  private makeParkedCar(x: number, z: number, index: number): StreetVehicle {
+    const root = new THREE.Group()
+    const paintColors = ['#b7c6ce', '#d9d2c2', '#637889', '#8e4d3d']
+    const paint = new THREE.MeshStandardMaterial({ color: paintColors[index % paintColors.length], metalness: 0.45, roughness: 0.38 })
+    const glass = new THREE.MeshStandardMaterial({ color: '#1a2b3a', metalness: 0.28, roughness: 0.24 })
+    const rubber = new THREE.MeshStandardMaterial({ color: '#171a1f', roughness: 0.92 })
+    const body = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.72, 1.7), paint)
+    body.position.y = 0.66
+    root.add(body)
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.72, 1.45), glass)
+    cabin.position.set(-0.18, 1.28, 0)
+    root.add(cabin)
+    for (const wx of [-1.2, 1.2]) {
+      for (const wz of [-0.88, 0.88]) {
+        const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.18, 12), rubber)
+        wheel.rotation.x = Math.PI / 2
+        wheel.position.set(wx, 0.37, wz)
+        root.add(wheel)
+      }
+    }
+    const yawOffset = x > 0 ? -Math.PI / 2 : Math.PI / 2
+    root.position.set(x + curveOffset(z), slopeHeight(z), z)
+    root.rotation.y = Math.atan2(curveDerivative(z), 1) + yawOffset
+    this.scene.add(root)
+    return { root, x, z, scale: 1, yawOffset }
+  }
+
+  private buildStreetVehicles() {
+    const slots = [
+      { x: 10.9, z: -150 }, { x: -10.9, z: -90 }, { x: 10.9, z: -270 },
+    ]
+    slots.forEach((p, i) => this.streetVehicles.push(this.makeParkedCar(p.x, p.z, i)))
+
+    // Replace every temporary parked-car placeholder with a bundled local GLB.
+    // Local files work offline and do not depend on third-party CORS or uptime.
+    const localModels: { index: number; id: VehicleId }[] = [
+      { index: 0, id: 'dacia_logan_inspired_sedan' },
+      { index: 1, id: 'classic_1970_sedan' },
+      { index: 2, id: 'modern_sports_coupe' },
+    ]
+    for (const item of localModels) {
+      const definition = getVehicleDefinition(item.id)
+      if (!definition) continue
+      void buildPlayerCarFromDefinition(definition).then((vehicle) => {
+        const current = this.streetVehicles[item.index]
+        if (!current) return
+        this.scene.remove(current.root)
+        const root = vehicle.root
+        const yawOffset = current.x > 0 ? -Math.PI / 2 : Math.PI / 2
+        root.position.set(
+          current.x + curveOffset(current.z),
+          slopeHeight(current.z),
+          current.z,
+        )
+        root.rotation.y = Math.atan2(curveDerivative(current.z), 1) + yawOffset
+        root.traverse((obj) => {
+          const mesh = obj as THREE.Mesh
+          if (mesh.isMesh) {
+            mesh.castShadow = true
+            mesh.receiveShadow = true
+          }
+        })
+        this.scene.add(root)
+        this.streetVehicles[item.index] = { ...current, root, scale: 1, yawOffset }
+      }).catch((error) => {
+        console.error(`Could not load parked vehicle ${item.id}`, error)
+      })
+    }
+  }
+
+  private updatePedestrians(dt: number, dz: number) {
+    for (const person of this.pedestrians) {
+      person.z += dz
+      if (person.z > 34) person.z -= TOTAL
+      person.phase += dt * 7
+      if (person.mixer) {
+        person.mixer.update(dt)
+      } else if (person.limbs.length >= 4) {
+        const stride = Math.sin(person.phase) * 0.48
+        person.limbs[0].rotation.x = stride
+        person.limbs[1].rotation.x = -stride
+        person.limbs[2].rotation.x = -stride * 0.72
+        person.limbs[3].rotation.x = stride * 0.72
+      }
+      person.root.position.set(
+        person.x + curveOffset(person.z),
+        slopeHeight(person.z) + person.groundOffset,
+        person.z,
+      )
+      person.root.rotation.y = Math.atan2(curveDerivative(person.z), 1) + person.yawOffset
+    }
+  }
+
+  private updateStreetVehicles(dz: number) {
+    for (const vehicle of this.streetVehicles) {
+      vehicle.z += dz
+      if (vehicle.z > 38) vehicle.z -= TOTAL
+      vehicle.root.position.set(vehicle.x + curveOffset(vehicle.z), slopeHeight(vehicle.z), vehicle.z)
+      vehicle.root.rotation.y = Math.atan2(curveDerivative(vehicle.z), 1) + vehicle.yawOffset
     }
   }
 
@@ -1337,7 +1680,7 @@ export class World {
     for (const s of this.skyline) {
       s.z += dz
       if (s.z > SCENERY_WRAP) s.z -= TOTAL
-      s.obj.position.set(curveOffset(s.z), slopeHeight(s.z), s.z)
+      s.obj.position.set(curveOffset(s.z) + (s.xOffset ?? 0), slopeHeight(s.z), s.z)
       s.obj.rotation.y = Math.atan2(curveDerivative(s.z), 1)
       s.obj.rotation.x = -Math.atan2(slopeDerivative(s.z), 1)
     }
@@ -1346,6 +1689,16 @@ export class World {
     this.updateFires(dz)
     this.updateSpeedLines(dt, speed, boost)
     this.updateRain(dt, speed)
+    this.updatePedestrians(dt, dz)
+    this.updateStreetVehicles(dz)
+
+    for (const signal of this.trafficSignals) {
+      const phase = (this.time + signal.phaseOffset) % 18
+      const active = phase < 8 ? 2 : phase < 9.5 ? 1 : 0
+      signal.lamps.forEach((mat, index) => {
+        mat.emissiveIntensity = index === active ? 1.9 : 0.035
+      })
+    }
 
     // Puddle mask + reflection scroll with the road surface.
     this.travel = (this.travel + dz) % 12

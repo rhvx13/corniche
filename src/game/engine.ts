@@ -15,12 +15,12 @@ import {
   getChallenge,
   type ChallengeDef,
   type ControlScheme,
+  type GraphicsPreset,
   type GameMode,
 } from './modes'
 import { buildPlayerCar, createTrafficVariants, type PlayerCar, type TrafficVariant } from './vehicles'
 import {
   buildPlayerCarFromDefinition,
-  buildPlayerCarFromGLB,
   getVehicleDefinition,
   type VehicleId,
 } from './vehicleCatalogue'
@@ -29,7 +29,8 @@ import { SUN_DIR, TOTAL, World, curveOffset, curveDerivative, slopeHeight, slope
 const LANES = [-5.1, -1.7, 1.7, 5.1]
 const LANE_SPEEDS = [16.5, 14.5, 17.5, 15.5]
 const MAX_X = 5.95
-const PLAYER_HALF_W = 0.96
+const PLAYER_HALF_W = 0.82
+const START_COLLISION_GRACE = 2.2
 const PLAYER_HALF_L = 2.02
 const START_TIME = 42
 const CHECKPOINT_BONUS = 10
@@ -138,6 +139,7 @@ export class GameEngine {
   private sparks: Spark[] = []
   private sparkGeo!: THREE.BufferGeometry
   private obstacleMesh!: THREE.InstancedMesh
+  private obstacleStripeMesh!: THREE.InstancedMesh
   private obstacles: Array<{ x: number; z: number; active: boolean }> = []
   private dummy = new THREE.Object3D()
 
@@ -149,6 +151,7 @@ export class GameEngine {
   private perfFrames = 0
   private qualityLevel = 0
   private baseDpr = 1
+  private cameraHeightOffset = 0.35
   private smokeAcc = 0
   private smoke: SmokePuff[] = []
   private width = 1
@@ -205,8 +208,8 @@ export class GameEngine {
   private nextWaveGap = 76
 
   // Camera.
-  private camPos = new THREE.Vector3(-2.8, 2.35, 8.0)
-  private camLook = new THREE.Vector3(1.6, 1.05, -1.0)
+  private camPos = new THREE.Vector3(-2.8, 3.9, 9.4)
+  private camLook = new THREE.Vector3(1.0, 1.35, -2.8)
   private curFov = 46
 
   constructor(container: HTMLElement, callbacks: EngineCallbacks) {
@@ -218,6 +221,7 @@ export class GameEngine {
     this.initScene()
     this.initPost()
     this.initPools()
+    void this.upgradeTrafficModels()
     this.enterMenu()
     window.addEventListener('resize', this.onResize)
     this.lastFrame = performance.now()
@@ -240,7 +244,8 @@ export class GameEngine {
       powerPreference: 'high-performance',
       stencil: false,
     })
-    this.baseDpr = Math.min(window.devicePixelRatio || 1, this.lowPower ? 1 : 1.35)
+    // Keep native phone resolution crisp without paying for an oversized render buffer.
+    this.baseDpr = Math.min(window.devicePixelRatio || 1, this.lowPower ? 1.15 : 1.5)
     this.renderer.setPixelRatio(this.baseDpr)
     this.renderer.setSize(this.width, this.height)
     // ACES filmic tone mapping keeps highlight detail in the sky; the final
@@ -253,9 +258,9 @@ export class GameEngine {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
     this.renderer.shadowMap.autoUpdate = false
     if (this.lowPower) {
-      // Phones start one quality step lower; adaptive quality brings it back up on fast devices.
-      this.qualityLevel = 1
-      this.renderer.setPixelRatio(Math.max(0.5, this.baseDpr * 0.85))
+      // Start phones at native-ish resolution. Reduce only if measured FPS requires it.
+      this.qualityLevel = 0
+      this.renderer.setPixelRatio(this.baseDpr)
     }
     const canvas = this.renderer.domElement
     canvas.className = 'game-canvas__el'
@@ -278,7 +283,7 @@ export class GameEngine {
     pmrem.dispose()
 
     // Planar reflection on the wet road at half resolution (lower on phones).
-    this.world = new World(this.scene, this.lowPower ? 0.32 : 0.5)
+    this.world = new World(this.scene, this.lowPower ? 0 : 0.5)
     this.car = buildPlayerCar()
     // Enable shadow casting for the player car.
     this.car.root.traverse((obj) => {
@@ -308,7 +313,9 @@ export class GameEngine {
     const token = ++this.rivalToken
     let car: PlayerCar
     try {
-      car = await buildPlayerCarFromGLB('/assets/vehicles/models/modern_sports_coupe.glb', '#4fe8c6')
+      const definition = getVehicleDefinition('modern_sports_coupe')
+      if (!definition) return
+      car = await buildPlayerCarFromDefinition(definition)
     } catch {
       return
     }
@@ -333,6 +340,10 @@ export class GameEngine {
 
   /** Post chain: speed blur, selective bloom on HDR lights, ACES output. */
   private initPost() {
+    // Mobile GPUs vary widely; bypass half-float post-processing on phones.
+    // The direct renderer path avoids blank frames on devices with limited
+    // render-target support and saves substantial fill-rate/bandwidth.
+    if (this.lowPower) return
     const pr = this.renderer.getPixelRatio()
     const rtW = Math.max(1, Math.round(this.width * pr))
     const rtH = Math.max(1, Math.round(this.height * pr))
@@ -364,6 +375,41 @@ export class GameEngine {
     const h = Math.max(1, Math.round(this.height * pr))
     this.composer.setPixelRatio(1)
     this.composer.setSize(w, h)
+  }
+
+  /** Replace the temporary traffic meshes with cached local 3D vehicle models. */
+  private async upgradeTrafficModels() {
+    const ids: VehicleId[] = [
+      'dacia_logan_inspired_sedan',
+      'modern_sports_coupe',
+      'suv',
+    ]
+    const loaded = await Promise.all(ids.map(async (id) => {
+      const definition = getVehicleDefinition(id)
+      return definition ? buildPlayerCarFromDefinition(definition) : null
+    }))
+    const prototypes = loaded.filter((car): car is PlayerCar => car !== null)
+    if (this.disposed || prototypes.length === 0) return
+
+    for (let i = 0; i < this.traffic.length; i++) {
+      const trafficCar = this.traffic[i]
+      const previous = trafficCar.group
+      const model = prototypes[i % prototypes.length].root.clone(true)
+      model.position.copy(previous.position)
+      model.rotation.copy(previous.rotation)
+      model.scale.copy(previous.scale)
+      model.visible = previous.visible
+      model.traverse((obj) => {
+        const mesh = obj as THREE.Mesh
+        if (mesh.isMesh) {
+          mesh.castShadow = true
+          mesh.receiveShadow = true
+        }
+      })
+      this.scene.remove(previous)
+      this.scene.add(model)
+      trafficCar.group = model
+    }
   }
 
   private initPools() {
@@ -432,17 +478,32 @@ export class GameEngine {
     // Collision sparks.
     const sgeo = new THREE.BufferGeometry()
     sgeo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(SPARK_POOL * 3), 3))
-    // Obstacle pool: cones and barriers along the road.
-    const obsGeo = new THREE.BoxGeometry(0.6, 0.8, 0.6)
+    // Keep a direct reference: updateCoinVisuals writes spark positions every frame.
+    this.sparkGeo = sgeo
+    // Reflective orange road cones replace the old featureless grey cubes.
+    const obsGeo = new THREE.ConeGeometry(0.34, 0.95, 12, 2)
     const obsMat = new THREE.MeshStandardMaterial({
-      color: '#555',
-      roughness: 0.9,
-      metalness: 0.05,
+      color: '#f27628',
+      roughness: 0.68,
+      metalness: 0.06,
+      emissive: '#8a2d08',
+      emissiveIntensity: 0.16,
+    })
+    const stripeGeo = new THREE.CylinderGeometry(0.15, 0.19, 0.11, 12)
+    const stripeMat = new THREE.MeshStandardMaterial({
+      color: '#fff0d2',
+      roughness: 0.38,
+      metalness: 0.08,
+      emissive: '#8e8064',
+      emissiveIntensity: 0.08,
     })
     this.obstacleMesh = new THREE.InstancedMesh(obsGeo, obsMat, 15)
-    this.obstacleMesh.frustumCulled = false
-    this.obstacleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-    this.scene.add(this.obstacleMesh)
+    this.obstacleStripeMesh = new THREE.InstancedMesh(stripeGeo, stripeMat, 15)
+    for (const mesh of [this.obstacleMesh, this.obstacleStripeMesh]) {
+      mesh.frustumCulled = false
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+      this.scene.add(mesh)
+    }
     for (let i = 0; i < 15; i++) this.obstacles.push({ x: 0, z: 0, active: false })
 
     const sparkPoints = new THREE.Points(
@@ -678,6 +739,29 @@ export class GameEngine {
     this.audio.setMuted(muted)
   }
 
+  /** Player-selectable render preset. Adaptive FPS scaling remains enabled. */
+  setGraphicsPreset(preset: GraphicsPreset) {
+    const deviceDpr = window.devicePixelRatio || 1
+    const cap = preset === 'high'
+      ? (this.lowPower ? 1.5 : 2.0)
+      : preset === 'balanced'
+        ? (this.lowPower ? 1.2 : 1.5)
+        : (this.lowPower ? 0.95 : 1.1)
+    this.baseDpr = Math.min(deviceDpr, cap)
+    this.qualityLevel = preset === 'performance' ? 1 : 0
+    const scale = [1, 0.88, 0.76, 0.64][this.qualityLevel]
+    const pixelRatio = Math.max(0.65, this.baseDpr * scale)
+    this.renderer.setPixelRatio(pixelRatio)
+    this.syncComposerSize()
+    this.renderer.shadowMap.enabled = preset !== 'performance'
+    this.renderer.shadowMap.needsUpdate = true
+  }
+
+  /** Adjust the follow camera height from the in-game settings panel. */
+  setCameraHeight(value: number) {
+    this.cameraHeightOffset = clamp(value, 0, 1.5)
+  }
+
   // Swap the player car to the selected vehicle. GLB models are cached;
   // if loading fails the builder returns the procedural car instead.
   async setVehicle(vehicleId: string) {
@@ -794,7 +878,9 @@ export class GameEngine {
     this.comboTimer = 0
     this.nearMisses = 0
     this.topSpeed = 18 * 3.6
-    this.invuln = 0
+    // Give the player a short safe launch window and prevent overlapping
+    // adjacent centre-lane traffic from causing an unavoidable first crash.
+    this.invuln = START_COLLISION_GRACE
     this.collisionShake = 0
     this.coinChain = 0
     this.coinChainTimer = 0
@@ -919,7 +1005,9 @@ export class GameEngine {
         dummy.position.set(0, -60, 0)
         dummy.scale.setScalar(0.0001)
         dummy.updateMatrix()
-        this.obstacleMesh.setMatrixAt(i++, dummy.matrix)
+        this.obstacleMesh.setMatrixAt(i, dummy.matrix)
+        this.obstacleStripeMesh.setMatrixAt(i, dummy.matrix)
+        i++
         continue
       }
       o.z += this.speed * dt
@@ -928,14 +1016,18 @@ export class GameEngine {
         continue
       }
       const worldX = o.x + curveOffset(o.z)
-      dummy.position.set(worldX, 0.4 + slopeHeight(o.z), o.z)
+      const baseY = 0.475 + slopeHeight(o.z)
+      dummy.position.set(worldX, baseY, o.z)
       dummy.rotation.set(-Math.atan2(slopeDerivative(o.z), 1), Math.atan2(curveDerivative(o.z), 1), 0)
       dummy.scale.setScalar(1)
       dummy.updateMatrix()
-      this.obstacleMesh.setMatrixAt(i++, dummy.matrix)
+      this.obstacleMesh.setMatrixAt(i, dummy.matrix)
+      dummy.position.y = baseY + 0.62
+      dummy.updateMatrix()
+      this.obstacleStripeMesh.setMatrixAt(i, dummy.matrix)
+      i++
       if (this.phase === 'playing' && this.invuln <= 0) {
-        const playerWorldX = this.playerX + curveOffset(0)
-        const dx = Math.abs(worldX - playerWorldX)
+        const dx = Math.abs(o.x - this.playerX)
         const dz = Math.abs(o.z)
         if (dz < 2.2 && dx < 1.2) {
           o.active = false
@@ -949,6 +1041,7 @@ export class GameEngine {
       }
     }
     this.obstacleMesh.instanceMatrix.needsUpdate = true
+    this.obstacleStripeMesh.instanceMatrix.needsUpdate = true
   }
 
   private clearCoins() {
@@ -1025,8 +1118,8 @@ export class GameEngine {
       const obs = this.obstacles.find((o) => !o.active)
       if (obs) {
         obs.active = true
-        obs.x = LANES[others[Math.floor(Math.random() * others.length)]]
-        obs.z = z + rand(0, 10)
+        obs.x = LANES[freeLane]
+        obs.z = z + 5
       }
     }
     let placed = 0
@@ -1267,13 +1360,13 @@ export class GameEngine {
       // Cars deep in the fog are hidden to save draw calls.
       car.group.visible = car.z > CULL_Z
 
-      const carWorldX = car.x + curveOffset(car.z)
-      const playerWorldX = this.playerX + curveOffset(0)
-      const dx = Math.abs(carWorldX - playerWorldX)
+      // Lane coordinates are measured against each local road cross-section.
+      // Comparing global X at different Z positions causes false collisions on bends.
+      const dx = Math.abs(car.x - this.playerX)
       const dz = Math.abs(car.z)
 
       // Collision (with a short grace period after a hit).
-      if (!car.collided && this.invuln <= 0 && dz < car.halfL + PLAYER_HALF_L - 0.18 && dx < car.halfW + PLAYER_HALF_W - 0.12) {
+      if (!car.collided && this.invuln <= 0 && dz < car.halfL + PLAYER_HALF_L - 0.18 && dx < Math.max(1.15, car.halfW + PLAYER_HALF_W - 0.24)) {
         car.collided = true
         this.onCollision(car)
         if (this.phase !== 'playing') return
@@ -1349,9 +1442,8 @@ export class GameEngine {
         coin.active = false
         continue
       }
-      const coinWorldX = coin.x + curveOffset(coin.z)
-      const playerWorldX = this.playerX + curveOffset(0)
-      if (Math.abs(coin.z) < 1.6 && Math.abs(coinWorldX - playerWorldX) < 1.4) {
+      const lateralDistance = Math.abs(coin.x - this.playerX)
+      if (Math.abs(coin.z) < 1.6 && lateralDistance < 1.4) {
         coin.active = false
         this.coinsCollected++
         this.bonusScore += 50
@@ -1531,7 +1623,7 @@ export class GameEngine {
         glowPos.setXYZ(i, 0, -60, 0)
         continue
       }
-      const y = 1.05 + Math.sin(this.elapsed * 3.2 + c.phase) * 0.12
+      const y = slopeHeight(c.z) + 1.05 + Math.sin(this.elapsed * 3.2 + c.phase) * 0.12
       const cx = c.x + curveOffset(c.z)
       this.dummy.position.set(cx, y, c.z)
       this.dummy.rotation.set(0, this.elapsed * 2.8 + c.phase, 0)
@@ -1578,13 +1670,14 @@ export class GameEngine {
         lz = -1.2
         fov = 50
       } else {
-        px = -2.8 + Math.sin(t * 0.22) * 0.28
-        py = 2.35 + Math.sin(t * 0.37) * 0.06
-        pz = 8.0
-        lx = 1.6 + Math.sin(t * 0.19) * 0.12
-        ly = 1.05
-        lz = -1.0
-        fov = 46
+        // Raised cinematic menu camera: show the full car, road and coastal skyline.
+        px = -2.8 + Math.sin(t * 0.18) * 0.22
+        py = 3.9 + Math.sin(t * 0.25) * 0.05
+        pz = 9.4
+        lx = 1.0 + Math.sin(t * 0.16) * 0.1
+        ly = 1.35
+        lz = -2.8
+        fov = 48
       }
       stiff = 2.2
     } else if (over) {
@@ -1599,23 +1692,25 @@ export class GameEngine {
     } else if (narrow) {
       // Portrait phones: pull back and keep the car fully in frame in every lane.
       px = this.playerX * 0.55
-      py = 3.15 + speedRatio * 0.08
-      pz = 8.75 + speedRatio * 0.9 + this.boostAmount * 0.9
+      py = 4.05 + speedRatio * 0.08
+      pz = 9.4 + speedRatio * 0.85 + this.boostAmount * 0.85
       lx = this.playerX * 0.88
-      ly = 0.98
-      lz = -7.4 - speedRatio * 4.4 - this.boostAmount * 2.0
-      fov = 66 + speedRatio * 5 + this.boostAmount * 8
+      ly = 1.3
+      lz = -7.8 - speedRatio * 4.1 - this.boostAmount * 1.8
+      fov = 62 + speedRatio * 4 + this.boostAmount * 6
       stiff = 5.5
     } else {
       px = this.playerX * 0.62
-      py = 3.02 + speedRatio * 0.08
-      pz = 7.5 + speedRatio * 0.85 + this.boostAmount * 1.0
+      py = 3.85 + speedRatio * 0.08
+      pz = 8.4 + speedRatio * 0.82 + this.boostAmount * 0.9
       lx = this.playerX * 0.9
-      ly = 1.02
-      lz = -7.2 - speedRatio * 4.6 - this.boostAmount * 2.2
-      fov = 60 + speedRatio * 5 + this.boostAmount * 9
+      ly = 1.28
+      lz = -7.6 - speedRatio * 4.2 - this.boostAmount * 2.0
+      fov = 58 + speedRatio * 4 + this.boostAmount * 7
       stiff = 5.5
     }
+
+    py += this.cameraHeightOffset
 
     const roadCenter = curveOffset(0)
     px += roadCenter
@@ -1711,12 +1806,15 @@ export class GameEngine {
       this.perfTime = 0
       this.perfFrames = 0
       const prevLevel = this.qualityLevel
-      // Never downgrade quality during play; only recover on fast devices.
-      if (fps > 55 && this.qualityLevel > 0) {
+      // Adaptive quality with hysteresis: protect frame pacing on phones,
+      // then recover gradually when the GPU has sustained headroom.
+      if (fps < 48 && this.qualityLevel < 3) {
+        this.qualityLevel++
+      } else if (fps > 57 && this.qualityLevel > 0) {
         this.qualityLevel--
       }
       if (this.qualityLevel !== prevLevel) {
-        const scales = [1, 0.85, 0.72, 0.6]
+        const scales = [1, 0.88, 0.76, 0.64]
         const scale = scales[this.qualityLevel]
         const pr = Math.max(0.5, this.baseDpr * scale)
         this.renderer.setPixelRatio(pr)
@@ -1773,7 +1871,17 @@ export class GameEngine {
             : clamp((this.speed - 40) / 50, 0, 1)
         this.speedBlurPass.uniforms.uStrength.value = blur
       }
-      this.composer.render(dt)
+      try {
+        this.composer.render(dt)
+      } catch (error) {
+        // Recover to the direct renderer if a post-processing target is unsupported.
+        console.warn('[Corniche] Post-processing failed; switching to direct rendering.', error)
+        this.composer.dispose()
+        this.composer = null
+        this.speedBlurPass = null
+        this.bloomPass = null
+        this.renderer.render(this.scene, this.camera)
+      }
     } else {
       this.renderer.render(this.scene, this.camera)
     }

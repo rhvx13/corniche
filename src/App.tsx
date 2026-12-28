@@ -17,7 +17,7 @@ import { MenuScreen, type ModeRecords } from './ui/MenuScreen'
 import { ErrorScreen, Loader, PauseScreen, ResultScreen } from './ui/Overlays'
 import { TouchControls } from './ui/TouchControls'
 import { VEHICLE_CATALOGUE, type VehicleId } from './game/vehicleCatalogue'
-import { MODE_SCHEME, dailyChallenge, type ControlScheme, type GameMode } from './game/modes'
+import { MODE_SCHEME, dailyChallenge, type ControlScheme, type GameMode, type GraphicsPreset } from './game/modes'
 
 const BEST_KEY = 'corniche-best-v1'
 const MUTE_KEY = 'corniche-muted-v1'
@@ -25,6 +25,8 @@ const VEHICLE_KEY = 'corniche-vehicle-v1'
 const SCHEME_KEY = 'corniche-control-v1'
 const RECORDS_KEY = 'corniche-records-v1'
 const KEYS_KEY = 'corniche-keys-v1'
+const GRAPHICS_KEY = 'corniche-graphics-v1'
+const CAMERA_HEIGHT_KEY = 'corniche-camera-height-v1'
 
 // Default vehicle if none selected: the high-poly GLB sedan.
 const DEFAULT_VEHICLE: VehicleId = 'dacia_logan_inspired_sedan'
@@ -34,6 +36,10 @@ const DEFAULT_RECORDS: ModeRecords = { raceBest: null, challenges: {} }
 function loadVehicle(): VehicleId {
   try {
     const raw = localStorage.getItem(VEHICLE_KEY)
+    if (raw === 'procedural_default') {
+      localStorage.setItem(VEHICLE_KEY, DEFAULT_VEHICLE)
+      return DEFAULT_VEHICLE
+    }
     if (raw && VEHICLE_CATALOGUE.some((v) => v.id === raw)) return raw as VehicleId
   } catch {
     // Storage can be blocked; fall back to the procedural car.
@@ -49,6 +55,26 @@ function loadScheme(): ControlScheme {
     // ignore
   }
   return 'auto'
+}
+
+function loadGraphicsPreset(): GraphicsPreset {
+  try {
+    const raw = localStorage.getItem(GRAPHICS_KEY)
+    if (raw === 'performance' || raw === 'balanced' || raw === 'high') return raw
+  } catch {
+    // ignore
+  }
+  return 'high'
+}
+
+function loadCameraHeight(): number {
+  try {
+    const value = Number(localStorage.getItem(CAMERA_HEIGHT_KEY))
+    if (Number.isFinite(value)) return Math.max(0, Math.min(1.5, value))
+  } catch {
+    // ignore
+  }
+  return 0.35
 }
 
 function loadRecords(): ModeRecords {
@@ -137,6 +163,8 @@ export function App() {
   const [todayChallenge] = useState(() => dailyChallenge())
   const [challengeId, setChallengeId] = useState<string>(() => dailyChallenge().id)
   const [controlScheme, setControlScheme] = useState<ControlScheme>(() => loadScheme())
+  const [graphicsPreset, setGraphicsPreset] = useState<GraphicsPreset>(() => loadGraphicsPreset())
+  const [cameraHeight, setCameraHeight] = useState<number>(() => loadCameraHeight())
   const [keyMap, setKeyMap] = useState<Record<string, Control>>(() => loadKeyMap())
   const [online, setOnline] = useState<boolean>(() => (typeof navigator === 'undefined' ? true : navigator.onLine))
   const [records, setRecords] = useState<ModeRecords>(() => loadRecords())
@@ -315,6 +343,16 @@ export function App() {
       // ignore
     }
   }, [controlScheme])
+
+  useEffect(() => {
+    try { localStorage.setItem(GRAPHICS_KEY, graphicsPreset) } catch { /* ignore */ }
+    engineRef.current?.setGraphicsPreset(graphicsPreset)
+  }, [graphicsPreset, ready])
+
+  useEffect(() => {
+    try { localStorage.setItem(CAMERA_HEIGHT_KEY, String(cameraHeight)) } catch { /* ignore */ }
+    engineRef.current?.setCameraHeight(cameraHeight)
+  }, [cameraHeight, ready])
 
   useEffect(() => {
     try {
@@ -642,6 +680,10 @@ export function App() {
           dailyChallengeId={todayChallenge.id}
           controlScheme={controlScheme}
           onControlSchemeChange={setControlScheme}
+          graphicsPreset={graphicsPreset}
+          onGraphicsPresetChange={setGraphicsPreset}
+          cameraHeight={cameraHeight}
+          onCameraHeightChange={setCameraHeight}
           records={records}
           keyMap={keyMap}
           onKeyMapChange={setKeyMap}
@@ -682,8 +724,9 @@ export function App() {
 
       {!ready && !error && <Loader />}
 
-      // Multiplayer overlay
-      {multiMode && (
+      {/* Multiplayer overlay is only shown in the multiplayer menu/lobby.
+          It must never cover the live 3D driving scene or the result screen. */}
+      {multiMode && phase === 'menu' && (
         <div className="overlay overlay--multi" style={{ position: 'absolute', inset: 0, background: 'rgba(5, 11, 24, 0.8)' }}>
           {multiScreen === 'menu' && (
             <div style={{ padding: '2rem', color: '#fff' }}>

@@ -17,15 +17,20 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v1
-        with:
-          bun-version: latest
+      # Install Bun from npm instead of bun.sh. The bun.sh download endpoint
+      # returned repeated HTTP 502 errors in run #25.
+      - name: Install Bun
+        run: |
+          npm install --global bun@latest
+          bun --version
 
       - name: Install dependencies
         run: bun install
+
+      - name: Typecheck
+        run: bun run typecheck
 
       - name: Build web app
         run: bun run build
@@ -39,20 +44,25 @@ jobs:
       - name: Verify Android SDK
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
-          ls $ANDROID_HOME 2>/dev/null || echo "SDK not at $ANDROID_HOME"
-          find / -name "sdkmanager" 2>/dev/null | head -3
+          test -d "$ANDROID_HOME/platform-tools"
+          test -d "$ANDROID_HOME/build-tools"
+          ls "$ANDROID_HOME" | head -20
 
       - name: Sync Capacitor (manual)
         run: |
           mkdir -p android/app/src/main/assets/public
           cp -r dist/client/* android/app/src/main/assets/public/
-          ls android/app/src/main/assets/public/ 2>/dev/null | head -5
+          test -f android/app/src/main/assets/public/index.html
 
       - name: Build APK (debug)
-        run: cd android && ./gradlew assembleDebug
+        run: cd android && ./gradlew --no-daemon assembleDebug
+
+      - name: Verify APK
+        run: test -s android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: corniche-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
