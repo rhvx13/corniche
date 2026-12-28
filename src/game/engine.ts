@@ -424,6 +424,8 @@ export class GameEngine {
     // Collision sparks.
     const sgeo = new THREE.BufferGeometry()
     sgeo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(SPARK_POOL * 3), 3))
+    // Keep a direct reference: updateCoinVisuals writes spark positions every frame.
+    this.sparkGeo = sgeo
     // Obstacle pool: cones and barriers along the road.
     const obsGeo = new THREE.BoxGeometry(0.6, 0.8, 0.6)
     const obsMat = new THREE.MeshStandardMaterial({
