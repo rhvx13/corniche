@@ -15,9 +15,11 @@ export type VehicleId =
   | 'pickup_truck'
   | 'city_hatchback'
   | 'classic_coupe'
+  | 'tevy_five_door_hatchback'
+  | 'kenney_sports_hatchback'
   | 'procedural_default'
 
-export type VehicleSource = 'procedural' | 'glb'
+export type VehicleSource = 'procedural' | 'glb' | 'glb-yup'
 
 export interface VehicleDefinition {
   id: VehicleId
@@ -101,6 +103,20 @@ export const VEHICLE_CATALOGUE: VehicleDefinition[] = [
     source: 'glb',
     modelPath: '/assets/vehicles/models/classic_coupe.glb',
     color: '#bf4a42',
+  },
+  {
+    id: 'tevy_five_door_hatchback',
+    displayName: '5-door city hatchback (CC0)',
+    source: 'glb-yup',
+    modelPath: 'https://tevy.dev/models/hatchback/v1/lod2.glb',
+    color: '#d34c48',
+  },
+  {
+    id: 'kenney_sports_hatchback',
+    displayName: 'Sports hatchback (CC0)',
+    source: 'glb-yup',
+    modelPath: 'https://www.getcarve.app/assets/car-hatchback-sports.glb',
+    color: '#4f879b',
   },
   {
     id: 'procedural_default',
@@ -402,9 +418,100 @@ export async function buildPlayerCarFromGLB(
 }
 
 /**
+ * Load a native Y-up GLB while preserving its PBR materials and embedded textures.
+ * CC0 vehicle assets in the catalogue use +Z as their forward axis, while Corniche
+ * drives toward -Z. Wheels remain in the authored mesh; procedural light pools,
+ * shadow and nitro effects are added around it.
+ */
+export async function buildPlayerCarFromYUpGLB(
+  modelPath: string,
+  color: string = '#ff7326',
+): Promise<PlayerCar> {
+  let gltf: Awaited<ReturnType<GLTFLoader['loadAsync']>>
+  try {
+    gltf = await new GLTFLoader().loadAsync(modelPath)
+  } catch (err) {
+    console.warn(`Could not load Y-up GLB vehicle ${modelPath}; using the procedural car instead.`, err)
+    return buildPlayerCar(color)
+  }
+
+  const root = new THREE.Group()
+  const chassis = new THREE.Group()
+  root.add(chassis)
+  const model = gltf.scene
+  model.updateMatrixWorld(true)
+  const bounds = new THREE.Box3().setFromObject(model)
+  const size = bounds.getSize(new THREE.Vector3())
+  const center = bounds.getCenter(new THREE.Vector3())
+  const scale = TARGET_LENGTH / Math.max(0.1, size.z)
+  model.scale.setScalar(scale)
+  model.position.set(-center.x * scale, -bounds.min.y * scale, -center.z * scale)
+  chassis.rotation.y = Math.PI
+  chassis.add(model)
+
+  const m = vehicleMaterials()
+  const b = vehicleBase()
+  const tailMat = m.tail.clone()
+  const tailGlowMat = m.tailGlow.clone()
+  for (const x of [-0.68, 0.68]) {
+    const glow = new THREE.Sprite(tailGlowMat)
+    glow.position.set(x, 0.73, 2.42)
+    glow.scale.set(0.78, 0.5, 1)
+    chassis.add(glow)
+  }
+  for (const x of [-0.62, 0.62]) {
+    const glow = new THREE.Sprite(m.headGlow)
+    glow.position.set(x, 0.68, -2.34)
+    glow.scale.set(1.1, 0.95, 1)
+    chassis.add(glow)
+  }
+  const flames: THREE.Mesh[] = []
+  for (const x of [-0.45, 0.45]) {
+    const flame = new THREE.Mesh(b.cone, m.flame)
+    flame.position.set(x, 0.35, 2.32)
+    flame.visible = false
+    chassis.add(flame)
+    flames.push(flame)
+  }
+  const flameGlow = new THREE.Sprite(m.flameGlow)
+  flameGlow.position.set(0, 0.58, 2.95)
+  flameGlow.scale.set(4.6, 2.2, 1)
+  flameGlow.visible = false
+  chassis.add(flameGlow)
+
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(3.3, 5.8), m.shadow)
+  shadow.rotation.x = -Math.PI / 2
+  shadow.position.y = 0.03
+  shadow.renderOrder = 2
+  root.add(shadow)
+  const headPool = new THREE.Mesh(new THREE.PlaneGeometry(6.8, 13), m.headPool)
+  headPool.rotation.x = -Math.PI / 2
+  headPool.position.set(0, 0.045, -6.1)
+  headPool.renderOrder = 1
+  root.add(headPool)
+  const tailPool = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 2.8), m.tailPool)
+  tailPool.rotation.x = -Math.PI / 2
+  tailPool.position.set(0, 0.04, 3.25)
+  tailPool.renderOrder = 1
+  root.add(tailPool)
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh
+    if (mesh.isMesh) {
+      mesh.castShadow = true
+      mesh.receiveShadow = true
+    }
+  })
+  return { root, chassis, wheels: [], flames, flameGlow, tailMat, tailGlowMat }
+}
+
+/**
  * Build a PlayerCar from a vehicle definition (GLB or procedural).
  */
 export async function buildPlayerCarFromDefinition(vehicle: VehicleDefinition): Promise<PlayerCar> {
+  if (vehicle.source === 'glb-yup' && vehicle.modelPath) {
+    return await buildPlayerCarFromYUpGLB(vehicle.modelPath, vehicle.color ?? '#ff7326')
+  }
   if (vehicle.source === 'glb' && vehicle.modelPath) {
     return await buildPlayerCarFromGLB(vehicle.modelPath, vehicle.color ?? '#ff7326')
   }

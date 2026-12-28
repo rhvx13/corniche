@@ -1002,7 +1002,7 @@ export class World {
       aoStrip.renderOrder = 1
       group.add(aoStrip)
 
-      const z = 40 - i * 27
+      const z = 40 - i * (TOTAL / 28)
       const citySide = i % 2 === 0 ? 1 : -1
       group.scale.x = citySide
       group.position.set(curveOffset(z), 0.14 + slopeHeight(z), z)
@@ -1045,7 +1045,7 @@ export class World {
         crown.position.set(0, h - 2.5, d / 2 + 0.1)
         group.add(crown)
       }
-      const z = 20 - i * 36
+      const z = 20 - i * (TOTAL / 24)
       // Skyline buildings must frame the road, never spawn on its driving lanes.
       // Alternate both sides and keep a clear buffer beyond the sidewalks.
       const side = i % 2 === 0 ? -1 : 1

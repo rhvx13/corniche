@@ -26,14 +26,14 @@
     },
     {
       "id": "tevy_five_door_hatchback_lod2",
-      "name": "Five-Door Hatchback (generic city-car silhouette)",
+      "name": "Five-Door Hatchback",
       "format": "glb",
       "runtimeUrl": "https://tevy.dev/models/hatchback/v1/lod2.glb",
       "sourcePage": "https://tevy.dev/models/hatchback",
       "license": "CC0-1.0",
       "triangles": 4086,
       "fileSize": "76 KB",
-      "notes": "Remote optional asset used for parked city cars; it is generic and is not advertised as a Dacia, Renault, or Peugeot model."
+      "notes": "Now available in the player vehicle selector; generic shape, not an exact branded Moroccan vehicle."
     },
     {
       "id": "kenney_sports_hatchback",
@@ -44,7 +44,7 @@
       "license": "CC0-1.0",
       "triangles": 2080,
       "fileSize": "71 KB",
-      "notes": "Optional parked-car model, Y-up, static mesh. Confirm CORS/network loading at runtime; procedural parked car is fallback."
+      "notes": "Now available in the player vehicle selector; static Y-up model with a procedural fallback."
     }
   ],
   "roads": [
