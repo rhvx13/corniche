@@ -26,8 +26,8 @@ import {
 import { combine, type Part } from './vehicles'
 
 export const TOTAL = 480
-const SEG_LEN = 30
-const SEG_COUNT = 16
+const SEG_LEN = 10
+const SEG_COUNT = 48
 const SCENERY_WRAP = 70
 const ROAD_WRAP = 90
 
@@ -191,6 +191,8 @@ interface Pedestrian {
   phase: number
   mixer: THREE.AnimationMixer | null
   limbs: THREE.Group[]
+  yawOffset: number
+  groundOffset: number
 }
 
 interface TrafficSignal {
@@ -203,6 +205,7 @@ interface StreetVehicle {
   x: number
   z: number
   scale: number
+  yawOffset: number
 }
 
 export class World {
@@ -511,8 +514,10 @@ export class World {
       { geo: railGeo, pos: [0, 0.84, 0] as [number, number, number] },
       { geo: railGeo, pos: [0, 0.5, 0] as [number, number, number] },
     ]
-    for (let k = 0; k < 30; k++) {
-      railParts.push({ geo: postGeo, pos: [0, 0.66, -58 + k * 4] as [number, number, number] })
+    const postCount = Math.max(2, Math.ceil(SEG_LEN / 4))
+    for (let k = 0; k < postCount; k++) {
+      const postZ = -SEG_LEN / 2 + ((k + 0.5) * SEG_LEN) / postCount
+      railParts.push({ geo: postGeo, pos: [0, 0.66, postZ] as [number, number, number] })
     }
     const railingGeo = combine(railParts)
 
@@ -584,7 +589,7 @@ export class World {
         const stripeMat = new THREE.MeshStandardMaterial({ color: '#f5ead4', roughness: 0.8 })
         for (let stripe = 0; stripe < 8; stripe++) {
           const mark = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.025, 2.8), stripeMat)
-          mark.position.set(-5.5 + stripe * 1.58, 0.018, -9.5)
+          mark.position.set(-5.5 + stripe * 1.58, 0.018, -SEG_LEN * 0.28)
           crosswalk.add(mark)
         }
         group.add(crosswalk)
@@ -595,10 +600,10 @@ export class World {
         const signal = new THREE.Group()
         const poleMat = new THREE.MeshStandardMaterial({ color: '#39414a', metalness: 0.62, roughness: 0.4 })
         const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.12, 5.3, 8), poleMat)
-        pole.position.set(10.7, 2.65, -10)
+        pole.position.set(10.7, 2.65, -SEG_LEN * 0.28)
         signal.add(pole)
         const housing = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.42, 0.48), new THREE.MeshStandardMaterial({ color: '#111820', roughness: 0.55 }))
-        housing.position.set(10.7, 5.7, -10)
+        housing.position.set(10.7, 5.7, -SEG_LEN * 0.28)
         signal.add(housing)
         const lampMats = [
           new THREE.MeshStandardMaterial({ color: '#4b1515', emissive: '#ff2525', emissiveIntensity: 1.5, roughness: 0.3 }),
@@ -607,7 +612,7 @@ export class World {
         ]
         for (let lamp = 0; lamp < 3; lamp++) {
           const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.145, 10, 8), lampMats[lamp])
-          bulb.position.set(10.7, 6.18 - lamp * 0.45, -9.74)
+          bulb.position.set(10.7, 6.18 - lamp * 0.45, -SEG_LEN * 0.28 + 0.26)
           signal.add(bulb)
         }
         group.add(signal)
@@ -953,7 +958,7 @@ export class World {
     ]
     const signSlots = [1, 3, 5, 7, 9, 11]
 
-    for (let i = 0; i < 28; i++) {
+    for (let i = 0; i < 20; i++) {
       const group = new THREE.Group()
       const h = heights[i % heights.length]
       const w = 13 + rnd() * 7
@@ -1002,7 +1007,7 @@ export class World {
       aoStrip.renderOrder = 1
       group.add(aoStrip)
 
-      const z = 40 - i * (TOTAL / 28)
+      const z = 40 - i * (TOTAL / 20)
       const citySide = i % 2 === 0 ? 1 : -1
       group.scale.x = citySide
       group.position.set(curveOffset(z), 0.14 + slopeHeight(z), z)
@@ -1086,10 +1091,11 @@ export class World {
     limb(0.095, 0.66, trousers, 0.095, 0.73)
     limb(0.065, 0.55, shirt, -0.23, 1.23)
     limb(0.065, 0.55, shirt, 0.23, 1.23)
+    const yawOffset = x > 0 ? -Math.PI / 2 : Math.PI / 2
     root.position.set(x + curveOffset(z), slopeHeight(z), z)
-    root.rotation.y = x > 0 ? -Math.PI / 2 : Math.PI / 2
+    root.rotation.y = Math.atan2(curveDerivative(z), 1) + yawOffset
     this.scene.add(root)
-    return { root, x, z, phase: index * 1.7, mixer: null, limbs }
+    return { root, x, z, phase: index * 1.7, mixer: null, limbs, yawOffset, groundOffset: 0 }
   }
 
   private buildPedestrians() {
@@ -1113,14 +1119,24 @@ export class World {
         if (!current) return
         this.scene.remove(current.root)
         const root = gltf.scene
-        root.scale.setScalar(1)
-        root.position.set(current.x + curveOffset(current.z), slopeHeight(current.z), current.z)
-        root.rotation.y = current.x > 0 ? -Math.PI / 2 : Math.PI / 2
+        root.updateMatrixWorld(true)
+        const bounds = new THREE.Box3().setFromObject(root)
+        const size = bounds.getSize(new THREE.Vector3())
+        const modelScale = 1.72 / Math.max(0.1, size.y)
+        const groundOffset = -bounds.min.y * modelScale
+        root.scale.setScalar(modelScale)
+        const walkOffset = current.yawOffset
+        root.position.set(
+          current.x + curveOffset(current.z),
+          slopeHeight(current.z) + groundOffset,
+          current.z,
+        )
+        root.rotation.y = Math.atan2(curveDerivative(current.z), 1) + walkOffset
         const mixer = new THREE.AnimationMixer(root)
         const walk = gltf.animations.find((clip) => /walk/i.test(clip.name)) ?? gltf.animations[0]
         if (walk) mixer.clipAction(walk).play()
         this.scene.add(root)
-        this.pedestrians[item.index] = { ...current, root, mixer, limbs: [] }
+        this.pedestrians[item.index] = { ...current, root, mixer, limbs: [], groundOffset }
       }).catch(() => {
         // Keep the procedural walker; remote CC0 asset is an optional enhancement.
       })
@@ -1147,15 +1163,16 @@ export class World {
         root.add(wheel)
       }
     }
+    const yawOffset = x > 0 ? -Math.PI / 2 : Math.PI / 2
     root.position.set(x + curveOffset(z), slopeHeight(z), z)
-    root.rotation.y = x > 0 ? -Math.PI / 2 : Math.PI / 2
+    root.rotation.y = Math.atan2(curveDerivative(z), 1) + yawOffset
     this.scene.add(root)
-    return { root, x, z, scale: 1 }
+    return { root, x, z, scale: 1, yawOffset }
   }
 
   private buildStreetVehicles() {
     const slots = [
-      { x: 10.9, z: -120 }, { x: -10.9, z: -278 }, { x: 10.9, z: -388 },
+      { x: 10.9, z: -150 }, { x: -10.9, z: -90 }, { x: 10.9, z: -270 },
     ]
     slots.forEach((p, i) => this.streetVehicles.push(this.makeParkedCar(p.x, p.z, i)))
 
@@ -1172,10 +1189,24 @@ export class World {
         const current = this.streetVehicles[item.index]
         if (!current) return
         this.scene.remove(current.root)
-        const root = gltf.scene
-        root.scale.setScalar(item.scale)
+        const model = gltf.scene
+        model.updateMatrixWorld(true)
+        const bounds = new THREE.Box3().setFromObject(model)
+        const size = bounds.getSize(new THREE.Vector3())
+        const center = bounds.getCenter(new THREE.Vector3())
+        const modelScale = 4.2 / Math.max(0.1, size.x, size.z)
+        model.scale.setScalar(modelScale)
+        model.position.set(
+          -center.x * modelScale,
+          -bounds.min.y * modelScale,
+          -center.z * modelScale,
+        )
+
+        const root = new THREE.Group()
+        root.add(model)
+        const yawOffset = size.x > size.z ? Math.PI / 2 : 0
         root.position.set(current.x + curveOffset(current.z), slopeHeight(current.z), current.z)
-        root.rotation.y = current.x > 0 ? -Math.PI / 2 : Math.PI / 2
+        root.rotation.y = Math.atan2(curveDerivative(current.z), 1) + yawOffset
         root.traverse((obj) => {
           const mesh = obj as THREE.Mesh
           if (mesh.isMesh) {
@@ -1184,7 +1215,7 @@ export class World {
           }
         })
         this.scene.add(root)
-        this.streetVehicles[item.index] = { ...current, root, scale: item.scale }
+        this.streetVehicles[item.index] = { ...current, root, scale: modelScale, yawOffset }
       }).catch(() => {
         // The fallback sedan remains visible without network access.
       })
@@ -1193,7 +1224,7 @@ export class World {
 
   private updatePedestrians(dt: number, dz: number) {
     for (const person of this.pedestrians) {
-      person.z += dz * 0.92
+      person.z += dz
       if (person.z > 34) person.z -= TOTAL
       person.phase += dt * 7
       if (person.mixer) {
@@ -1205,7 +1236,12 @@ export class World {
         person.limbs[2].rotation.x = -stride * 0.72
         person.limbs[3].rotation.x = stride * 0.72
       }
-      person.root.position.set(person.x + curveOffset(person.z), slopeHeight(person.z), person.z)
+      person.root.position.set(
+        person.x + curveOffset(person.z),
+        slopeHeight(person.z) + person.groundOffset,
+        person.z,
+      )
+      person.root.rotation.y = Math.atan2(curveDerivative(person.z), 1) + person.yawOffset
     }
   }
 
@@ -1214,6 +1250,7 @@ export class World {
       vehicle.z += dz
       if (vehicle.z > 38) vehicle.z -= TOTAL
       vehicle.root.position.set(vehicle.x + curveOffset(vehicle.z), slopeHeight(vehicle.z), vehicle.z)
+      vehicle.root.rotation.y = Math.atan2(curveDerivative(vehicle.z), 1) + vehicle.yawOffset
     }
   }
 

@@ -950,8 +950,7 @@ export class GameEngine {
       dummy.updateMatrix()
       this.obstacleMesh.setMatrixAt(i++, dummy.matrix)
       if (this.phase === 'playing' && this.invuln <= 0) {
-        const playerWorldX = this.playerX + curveOffset(0)
-        const dx = Math.abs(worldX - playerWorldX)
+        const dx = Math.abs(o.x - this.playerX)
         const dz = Math.abs(o.z)
         if (dz < 2.2 && dx < 1.2) {
           o.active = false
@@ -1041,8 +1040,8 @@ export class GameEngine {
       const obs = this.obstacles.find((o) => !o.active)
       if (obs) {
         obs.active = true
-        obs.x = LANES[others[Math.floor(Math.random() * others.length)]]
-        obs.z = z + rand(0, 10)
+        obs.x = LANES[freeLane]
+        obs.z = z + 5
       }
     }
     let placed = 0
@@ -1283,9 +1282,9 @@ export class GameEngine {
       // Cars deep in the fog are hidden to save draw calls.
       car.group.visible = car.z > CULL_Z
 
-      const carWorldX = car.x + curveOffset(car.z)
-      const playerWorldX = this.playerX + curveOffset(0)
-      const dx = Math.abs(carWorldX - playerWorldX)
+      // Lane coordinates are measured against each local road cross-section.
+      // Comparing global X at different Z positions causes false collisions on bends.
+      const dx = Math.abs(car.x - this.playerX)
       const dz = Math.abs(car.z)
 
       // Collision (with a short grace period after a hit).
@@ -1353,9 +1352,8 @@ export class GameEngine {
         coin.active = false
         continue
       }
-      const coinWorldX = coin.x + curveOffset(coin.z)
-      const playerWorldX = this.playerX + curveOffset(0)
-      if (Math.abs(coin.z) < 1.6 && Math.abs(coinWorldX - playerWorldX) < 1.4) {
+      const lateralDistance = Math.abs(coin.x - this.playerX)
+      if (Math.abs(coin.z) < 1.6 && lateralDistance < 1.4) {
         coin.active = false
         this.coinsCollected++
         this.bonusScore += 50
@@ -1535,7 +1533,7 @@ export class GameEngine {
         glowPos.setXYZ(i, 0, -60, 0)
         continue
       }
-      const y = 1.05 + Math.sin(this.elapsed * 3.2 + c.phase) * 0.12
+      const y = slopeHeight(c.z) + 1.05 + Math.sin(this.elapsed * 3.2 + c.phase) * 0.12
       const cx = c.x + curveOffset(c.z)
       this.dummy.position.set(cx, y, c.z)
       this.dummy.rotation.set(0, this.elapsed * 2.8 + c.phase, 0)
