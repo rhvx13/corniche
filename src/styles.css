@@ -290,8 +290,19 @@ kbd {
   inset: 0;
   pointer-events: none;
   background:
-    linear-gradient(270deg, rgba(3, 8, 20, 0.96) 0%, rgba(3, 8, 20, 0.88) 22%, rgba(3, 8, 20, 0.55) 40%, rgba(3, 8, 20, 0) 62%),
-    linear-gradient(0deg, rgba(3, 8, 20, 0.7) 0%, transparent 22%);
+    linear-gradient(270deg, rgba(3, 8, 20, 0.93) 0%, rgba(3, 8, 20, 0.78) 24%, rgba(3, 8, 20, 0.34) 46%, rgba(3, 8, 20, 0.02) 68%),
+    linear-gradient(0deg, rgba(3, 8, 20, 0.78) 0%, transparent 28%);
+}
+
+.menu::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 22% 54%, rgba(255, 177, 59, 0.11), transparent 42%),
+    linear-gradient(180deg, rgba(4, 10, 23, 0.08), transparent 36%);
+  mix-blend-mode: screen;
 }
 
 .menu-top {
