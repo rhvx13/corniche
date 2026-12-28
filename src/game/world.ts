@@ -939,6 +939,25 @@ export class World {
       opacity: 0.85,
       fog: true,
     })
+    const balconyMetalMat = new THREE.MeshStandardMaterial({
+      color: '#53657a',
+      roughness: 0.42,
+      metalness: 0.72,
+    })
+    const balconyGlassMat = new THREE.MeshPhysicalMaterial({
+      color: '#9ccbd4',
+      roughness: 0.22,
+      metalness: 0.28,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+    })
+    const balconyUnit = new THREE.BoxGeometry(1, 1, 1)
+    const rooftopTankMat = new THREE.MeshStandardMaterial({
+      color: '#596777',
+      roughness: 0.56,
+      metalness: 0.48,
+    })
     const facadeMats = new Map<number, THREE.ShaderMaterial>()
     const facadeMat = (v: number) => {
       let mat = facadeMats.get(v)
@@ -983,6 +1002,47 @@ export class World {
       tier.position.set(frontX + w * 0.28 + tierW / 2, h + tierH / 2, -d * 0.12)
       group.add(tier)
 
+      // Recessed glass balconies and concrete slabs add real depth to the facade.
+      const balconyParts: Part[] = []
+      const glassParts: Part[] = []
+      for (let level = 5.1; level < h - 2.5; level += 5.5) {
+        balconyParts.push(
+          { geo: balconyUnit, pos: [frontX - 0.42, level, 0], scale: [0.86, 0.16, d * 0.82] },
+          { geo: balconyUnit, pos: [frontX - 0.88, level + 0.75, 0], scale: [0.09, 0.07, d * 0.82] },
+        )
+        glassParts.push({
+          geo: balconyUnit,
+          pos: [frontX - 0.88, level + 0.37, 0],
+          scale: [0.035, 0.62, d * 0.76],
+        })
+        for (const zPost of [-d * 0.36, -d * 0.18, 0, d * 0.18, d * 0.36]) {
+          balconyParts.push({
+            geo: balconyUnit,
+            pos: [frontX - 0.88, level + 0.37, zPost],
+            scale: [0.09, 0.74, 0.09],
+          })
+        }
+      }
+      if (balconyParts.length) {
+        const balconyFrame = new THREE.Mesh(combine(balconyParts), balconyMetalMat)
+        balconyFrame.castShadow = true
+        group.add(balconyFrame)
+        const balconyGlass = new THREE.Mesh(combine(glassParts), balconyGlassMat)
+        balconyGlass.renderOrder = 1
+        group.add(balconyGlass)
+      }
+
+      // Rooftop water tank and antenna break up the flat roof silhouette.
+      const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.72, 1.35, 12), rooftopTankMat)
+      tank.position.set(frontX + w * 0.72, h + tierH + 0.7, -d * 0.12)
+      group.add(tank)
+      const antenna = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.025, 0.045, 2.1, 6),
+        balconyMetalMat,
+      )
+      antenna.position.set(frontX + w * 0.72, h + tierH + 2.35, -d * 0.12)
+      group.add(antenna)
+
       // Vertical neon accent on the facade.
       const neonMat = neonMats[i % neonMats.length]
       const stripH = h * 0.5
@@ -1018,6 +1078,7 @@ export class World {
       this.scene.add(group)
       this.blocks.push({ obj: group, z })
     }
+    balconyUnit.dispose()
   }
 
   private buildSkyline() {
