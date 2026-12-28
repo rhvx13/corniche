@@ -21,7 +21,6 @@ import {
 import { buildPlayerCar, createTrafficVariants, type PlayerCar, type TrafficVariant } from './vehicles'
 import {
   buildPlayerCarFromDefinition,
-  buildPlayerCarFromGLB,
   getVehicleDefinition,
   type VehicleId,
 } from './vehicleCatalogue'
@@ -222,6 +221,7 @@ export class GameEngine {
     this.initScene()
     this.initPost()
     this.initPools()
+    void this.upgradeTrafficModels()
     this.enterMenu()
     window.addEventListener('resize', this.onResize)
     this.lastFrame = performance.now()
@@ -313,7 +313,9 @@ export class GameEngine {
     const token = ++this.rivalToken
     let car: PlayerCar
     try {
-      car = await buildPlayerCarFromGLB('/assets/vehicles/models/modern_sports_coupe.glb', '#4fe8c6')
+      const definition = getVehicleDefinition('modern_sports_coupe')
+      if (!definition) return
+      car = await buildPlayerCarFromDefinition(definition)
     } catch {
       return
     }
@@ -359,6 +361,41 @@ export class GameEngine {
     composer.addPass(this.bloomPass)
     composer.addPass(new OutputPass())
     this.composer = composer
+  }
+
+  /** Replace the temporary traffic meshes with cached local 3D vehicle models. */
+  private async upgradeTrafficModels() {
+    const ids: VehicleId[] = [
+      'dacia_logan_inspired_sedan',
+      'modern_sports_coupe',
+      'suv',
+    ]
+    const loaded = await Promise.all(ids.map(async (id) => {
+      const definition = getVehicleDefinition(id)
+      return definition ? buildPlayerCarFromDefinition(definition) : null
+    }))
+    const prototypes = loaded.filter((car): car is PlayerCar => car !== null)
+    if (this.disposed || prototypes.length === 0) return
+
+    for (let i = 0; i < this.traffic.length; i++) {
+      const trafficCar = this.traffic[i]
+      const previous = trafficCar.group
+      const model = prototypes[i % prototypes.length].root.clone(true)
+      model.position.copy(previous.position)
+      model.rotation.copy(previous.rotation)
+      model.scale.copy(previous.scale)
+      model.visible = previous.visible
+      model.traverse((obj) => {
+        const mesh = obj as THREE.Mesh
+        if (mesh.isMesh) {
+          mesh.castShadow = true
+          mesh.receiveShadow = true
+        }
+      })
+      this.scene.remove(previous)
+      this.scene.add(model)
+      trafficCar.group = model
+    }
   }
 
   private initPools() {
