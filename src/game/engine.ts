@@ -151,7 +151,6 @@ export class GameEngine {
   private perfFrames = 0
   private qualityLevel = 0
   private baseDpr = 1
-  private graphicsPreset: GraphicsPreset = 'high'
   private cameraHeightOffset = 0.35
   private smokeAcc = 0
   private smoke: SmokePuff[] = []
@@ -720,7 +719,6 @@ export class GameEngine {
 
   /** Player-selectable render preset. Adaptive FPS scaling remains enabled. */
   setGraphicsPreset(preset: GraphicsPreset) {
-    this.graphicsPreset = preset
     const deviceDpr = window.devicePixelRatio || 1
     const cap = preset === 'high'
       ? (this.lowPower ? 1.5 : 2.0)
