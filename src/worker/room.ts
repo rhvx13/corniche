@@ -209,8 +209,9 @@ export class Room {
         score: Number(msg.score) || 0,
         updatedAt: Date.now(),
       }
+      // State is live-only: broadcasting 20 updates a second per player must
+      // not hit Durable Object storage on every message.
       this.data.state[playerId] = st
-      await this.save()
       this.broadcast({ t: 'state', ...st }, playerId)
       return
     }

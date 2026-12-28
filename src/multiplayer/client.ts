@@ -239,6 +239,9 @@ export class MultiplayerClient {
   }
 
   closeSocket() {
+    // A closed socket must not schedule a reconnect after leaving a room.
+    this.autoReconnect = false
+    this.stopReconnect()
     try {
       this.ws?.close()
     } catch {

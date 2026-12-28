@@ -210,7 +210,7 @@ export class World {
   private fireFlames: THREE.Sprite[] = []
   private fireGlows: THREE.Sprite[] = []
   private firePools!: THREE.InstancedMesh
-  private shafts: { obj: THREE.Mesh; z: number }[] = []
+  private shafts: { obj: THREE.Mesh; x: number; z: number }[] = []
   private dummy = new THREE.Object3D()
   private time = 0
 
@@ -1093,7 +1093,10 @@ export class World {
       return
     }
     this.gate.visible = true
-    this.gate.position.z = z
+    // The gate must sit on the curved, sloped road like every other prop.
+    this.gate.position.set(curveOffset(z), slopeHeight(z), z)
+    this.gate.rotation.y = Math.atan2(curveDerivative(z), 1)
+    this.gate.rotation.x = -Math.atan2(slopeDerivative(z), 1)
   }
 
   /* ---------------- sun shafts (volumetric fog) ---------------- */
@@ -1119,12 +1122,13 @@ export class World {
     for (let i = 0; i < 10; i++) {
       const mesh = new THREE.Mesh(geo, mat)
       const z = 30 - i * 48
-      mesh.position.set(3 + rnd() * 11 + curveOffset(z), 0.2 + slopeHeight(z), z)
+      const x = 3 + rnd() * 11
+      mesh.position.set(x + curveOffset(z), 0.2 + slopeHeight(z), z)
       mesh.rotation.z = angle
       mesh.scale.set(6 + rnd() * 7, 46 + rnd() * 24, 1)
       mesh.renderOrder = 4
       this.scene.add(mesh)
-      this.shafts.push({ obj: mesh, z })
+      this.shafts.push({ obj: mesh, x, z })
     }
   }
 
@@ -1351,7 +1355,7 @@ export class World {
     for (const s of this.shafts) {
       s.z += dz
       if (s.z > SCENERY_WRAP) s.z -= TOTAL
-      s.obj.position.set(3 + curveOffset(s.z), slopeHeight(s.z) + 0.2, s.z)
+      s.obj.position.set(s.x + curveOffset(s.z), slopeHeight(s.z) + 0.2, s.z)
     }
 
     this.seaMat.uniforms.uTime.value = this.time

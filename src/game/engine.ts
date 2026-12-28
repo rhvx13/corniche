@@ -334,13 +334,17 @@ export class GameEngine {
   /** Post chain: speed blur, selective bloom on HDR lights, ACES output. */
   private initPost() {
     const pr = this.renderer.getPixelRatio()
-    const rt = new THREE.WebGLRenderTarget(Math.round(this.width * pr), Math.round(this.height * pr), {
+    const rtW = Math.max(1, Math.round(this.width * pr))
+    const rtH = Math.max(1, Math.round(this.height * pr))
+    const rt = new THREE.WebGLRenderTarget(rtW, rtH, {
       type: THREE.HalfFloatType,
       samples: this.lowPower ? 0 : 4,
     })
     const composer = new EffectComposer(this.renderer, rt)
-    composer.setPixelRatio(pr)
-    composer.setSize(this.width, this.height)
+    // The composer keeps a pixel ratio of 1 and receives integer pixel sizes.
+    // Fractional render-target sizes give a black frame on some mobile GPUs.
+    composer.setPixelRatio(1)
+    composer.setSize(rtW, rtH)
     composer.addPass(new RenderPass(this.scene, this.camera))
     this.speedBlurPass = new ShaderPass(SpeedBlurShader)
     composer.addPass(this.speedBlurPass)
@@ -350,6 +354,16 @@ export class GameEngine {
     composer.addPass(this.bloomPass)
     composer.addPass(new OutputPass())
     this.composer = composer
+  }
+
+  /** Resize the post-processing chain with integer render-target pixels. */
+  private syncComposerSize() {
+    if (!this.composer) return
+    const pr = this.renderer.getPixelRatio()
+    const w = Math.max(1, Math.round(this.width * pr))
+    const h = Math.max(1, Math.round(this.height * pr))
+    this.composer.setPixelRatio(1)
+    this.composer.setSize(w, h)
   }
 
   private initPools() {
@@ -501,22 +515,25 @@ export class GameEngine {
 
   private updateSmoke(dt: number) {
     const playing = this.phase === 'playing'
+    // Smoke particles live in world space, so offset them onto the curved road.
+    const wx = curveOffset(0)
+    const wy = slopeHeight(0)
     if (playing && this.speed > 14) {
       this.smokeAcc += dt
       if (this.smokeAcc >= 0.06) {
         this.smokeAcc = 0
         if (this.controls.brake) {
-          this.emitSmoke(this.playerX - 1.05, 0.3, 1.9, 0.55, 1.5, 0.5, 0.26, 1.2)
-          this.emitSmoke(this.playerX + 1.05, 0.3, 1.9, 0.55, 1.5, 0.5, 0.26, 1.2)
+          this.emitSmoke(wx + this.playerX - 1.05, wy + 0.3, 1.9, 0.55, 1.5, 0.5, 0.26, 1.2)
+          this.emitSmoke(wx + this.playerX + 1.05, wy + 0.3, 1.9, 0.55, 1.5, 0.5, 0.26, 1.2)
         }
         if (this.boostAmount > 0.35) {
-          this.emitSmoke(this.playerX - 0.45, 0.42, 2.75, 0.32, 1.05, 0.34, 0.2, 2.2)
-          this.emitSmoke(this.playerX + 0.45, 0.42, 2.75, 0.32, 1.05, 0.34, 0.2, 2.2)
+          this.emitSmoke(wx + this.playerX - 0.45, wy + 0.42, 2.75, 0.32, 1.05, 0.34, 0.2, 2.2)
+          this.emitSmoke(wx + this.playerX + 0.45, wy + 0.42, 2.75, 0.32, 1.05, 0.34, 0.2, 2.2)
         }
         // Drift smoke when sliding sideways at speed.
         if (this.driftForce > 0.4 && this.speed > 30) {
-          this.emitSmoke(this.playerX - 1.05, 0.3, 1.9, 0.45, 1.3, 0.4, 0.22, 1.2)
-          this.emitSmoke(this.playerX + 1.05, 0.3, 1.9, 0.45, 1.3, 0.4, 0.22, 1.2)
+          this.emitSmoke(wx + this.playerX - 1.05, wy + 0.3, 1.9, 0.45, 1.3, 0.4, 0.22, 1.2)
+          this.emitSmoke(wx + this.playerX + 1.05, wy + 0.3, 1.9, 0.45, 1.3, 0.4, 0.22, 1.2)
         }
       }
     } else {
@@ -567,11 +584,12 @@ export class GameEngine {
     return this.mode
   }
 
-  // Public state for multiplayer sync.
+  // Public state for multiplayer sync. z is -distance so peers can place the
+  // car relative to their own position on the shared road.
   getMultiplayerState() {
     return {
       x: this.playerX,
-      z: 0,
+      z: -this.distance,
       speed: this.speed,
       vx: this.vx,
       nitro: this.nitro,
@@ -603,8 +621,11 @@ export class GameEngine {
           obj.receiveShadow = true
         }
       })
-      // set initial position
-      cloned.root.position.set(p.x + curveOffset(p.z), slopeHeight(p.z), p.z)
+      // Remote z is sent as -distance; place it relative to the local run.
+      const startZ = p.z + this.distance
+      cloned.root.position.set(p.x + curveOffset(startZ), slopeHeight(startZ), startZ)
+      cloned.root.rotation.y = Math.atan2(curveDerivative(startZ), 1)
+      cloned.root.rotation.x = -Math.atan2(slopeDerivative(startZ), 1)
       const palette = ['#ff7326', '#4fe8c6', '#ffb347', '#ff6e55', '#6fd6ff', '#ff8fbf', '#b7ffef', '#d4a5ff']
       const color = p.color ?? palette[Math.floor(Math.random() * palette.length)]
       this.remoteCars.set(p.id, { car: cloned, targetX: p.x, targetZ: p.z, targetVx: p.vx, nitro: p.nitro, boosting: p.boosting, boostAmount: p.boostAmount, name: p.name, color })
@@ -636,7 +657,8 @@ export class GameEngine {
     for (const [, entry] of this.remoteCars) {
       // Velocity-based prediction + smooth lerp for smooth movement.
       const lerpFactor = 1 - Math.exp(-dt * 12)
-      const tz = entry.car.root.position.z + (entry.targetZ - entry.car.root.position.z) * lerpFactor
+      const goalZ = entry.targetZ + this.distance
+      const tz = entry.car.root.position.z + (goalZ - entry.car.root.position.z) * lerpFactor
       entry.car.root.position.z = tz
       const tx = entry.targetX + entry.targetVx * dt
       entry.car.root.position.x += (tx + curveOffset(tz) - entry.car.root.position.x) * lerpFactor
@@ -733,6 +755,7 @@ export class GameEngine {
     this.gatePassed = false
     this.world.setGate(null)
     this.clearCoins()
+    this.clearObstacles()
     this.clearTraffic()
     this.spawnMenuTraffic()
     this.clearSparks()
@@ -1273,13 +1296,25 @@ export class GameEngine {
     this.combo = 0
     this.comboTimer = 0
     this.audio.play('crash')
-    const side = this.playerX < car.x ? -1 : 1
-    // Shove the other car sideways so the two bodies do not sit inside each other.
-    car.x = clamp(car.x + side * 0.7, -6.2, 6.2)
-    car.group.position.x = car.x
-    this.emitSparks(this.playerX + side * 0.7, 0.7, -1.8, 22)
+    // Push the other car away from the player so the two bodies do not sit
+    // inside each other. Positions are world space on the curved road.
+    const dir = car.x >= this.playerX ? 1 : -1
+    car.x = clamp(car.x + dir * 0.7, -6.2, 6.2)
+    const roadX = curveOffset(0)
+    const roadY = slopeHeight(0)
+    car.group.position.set(car.x + curveOffset(car.z), slopeHeight(car.z), car.z)
+    this.emitSparks(this.playerX + dir * 0.7 + roadX, roadY + 0.7, -1.8, 22)
     for (let i = 0; i < 10; i++) {
-      this.emitSmoke(this.playerX + side * 0.7 + rand(-1.1, 1.1), rand(0.4, 1.1), rand(-2.6, -1.2), 0.7, 2.7, rand(0.5, 0.9), 0.4, rand(1.4, 2.8))
+      this.emitSmoke(
+        roadX + this.playerX + dir * 0.7 + rand(-1.1, 1.1),
+        roadY + rand(0.4, 1.1),
+        rand(-2.6, -1.2),
+        0.7,
+        2.7,
+        rand(0.5, 0.9),
+        0.4,
+        rand(1.4, 2.8),
+      )
     }
     this.emitEvent('crash', 'طرطق!', this.mode === 'race' ? 'خسرتي الوقت' : `-${COLLISION_PENALTY} ثواني`, 'red')
     this.emitStats(true)
@@ -1685,7 +1720,7 @@ export class GameEngine {
         const scale = scales[this.qualityLevel]
         const pr = Math.max(0.5, this.baseDpr * scale)
         this.renderer.setPixelRatio(pr)
-        this.composer?.setPixelRatio(pr)
+        this.syncComposerSize()
       }
     }
 
@@ -1754,7 +1789,7 @@ export class GameEngine {
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
     this.renderer.setSize(w, h)
-    this.composer?.setSize(w, h)
+    this.syncComposerSize()
   }
 
   private onContextLost = (e: Event) => {

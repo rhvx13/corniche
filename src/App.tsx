@@ -99,10 +99,20 @@ const DEFAULT_KEY_MAP: Record<string, Control> = {
   ShiftRight: 'boost',
 }
 
+const VALID_CONTROLS: Control[] = ['left', 'right', 'brake', 'boost', 'gas']
+
 function loadKeyMap(): Record<string, Control> {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEYS_KEY) ?? 'null') as Record<string, Control> | null
-    if (raw && typeof raw === 'object') return { ...DEFAULT_KEY_MAP, ...raw }
+    const raw = JSON.parse(localStorage.getItem(KEYS_KEY) ?? 'null') as Record<string, unknown> | null
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      // Keep the saved map exactly as the player set it (remapped keys stay
+      // removed); only drop entries with an unknown control name.
+      const clean: Record<string, Control> = {}
+      for (const [code, control] of Object.entries(raw)) {
+        if (VALID_CONTROLS.includes(control as Control)) clean[code] = control as Control
+      }
+      if (Object.keys(clean).length > 0) return clean
+    }
   } catch {
     // ignore
   }
@@ -334,6 +344,19 @@ export function App() {
   const beginRun = useCallback(async () => {
     clearEvents()
     setResult(null)
+    if (controlScheme === 'tilt') {
+      // iOS needs an explicit permission ask from a user gesture.
+      const orientation = window.DeviceOrientationEvent as unknown as
+        | { requestPermission?: () => Promise<string> }
+        | undefined
+      if (typeof orientation?.requestPermission === 'function') {
+        try {
+          await orientation.requestPermission()
+        } catch {
+          // Refused: the other touch controls still work.
+        }
+      }
+    }
     const engine = engineRef.current
     if (engine) {
       engine.setControlScheme(controlScheme)
