@@ -33,75 +33,77 @@ export interface VehicleDefinition {
  * Vehicle catalogue based on vehicles.json.
  * Keeps procedural buildPlayerCar as the default fallback.
  */
+const localAsset = (path: string) => `${import.meta.env.BASE_URL}${path.replace(/^\/+/, '')}`
+
 export const VEHICLE_CATALOGUE: VehicleDefinition[] = [
   {
     id: 'dacia_logan_inspired_sedan',
     displayName: 'Dacia Logan-inspired sedan',
     source: 'glb',
-    modelPath: '/assets/vehicles/models/dacia_logan_inspired_sedan.glb',
+    modelPath: localAsset('assets/vehicles/models/dacia_logan_inspired_sedan.glb'),
     color: '#ff7326',
   },
   {
     id: 'classic_1970_sedan',
     displayName: 'Classic 1970s sedan',
     source: 'glb',
-    modelPath: '/assets/vehicles/models/classic_1970_sedan.glb',
+    modelPath: localAsset('assets/vehicles/models/classic_1970_sedan.glb'),
     color: '#3b79b9',
   },
   {
     id: 'modern_sports_coupe',
     displayName: 'Modern sports coupe',
     source: 'glb',
-    modelPath: '/assets/vehicles/models/modern_sports_coupe.glb',
+    modelPath: localAsset('assets/vehicles/models/modern_sports_coupe.glb'),
     color: '#b8c2d0',
   },
   {
     id: 'jdm_hatchback',
     displayName: 'JDM compact hatchback',
     source: 'glb',
-    modelPath: '/assets/vehicles/models/jdm_hatchback.glb',
+    modelPath: localAsset('assets/vehicles/models/jdm_hatchback.glb'),
     color: '#7457b4',
   },
   {
     id: 'luxury_sedan',
     displayName: 'Luxury executive sedan',
     source: 'glb',
-    modelPath: '/assets/vehicles/models/luxury_sedan.glb',
+    modelPath: localAsset('assets/vehicles/models/luxury_sedan.glb'),
     color: '#bf4a42',
   },
   {
     id: 'suv',
     displayName: 'Modern SUV',
     source: 'glb',
-    modelPath: '/assets/vehicles/models/suv.glb',
+    modelPath: localAsset('assets/vehicles/models/suv.glb'),
     color: '#dfd1b3',
   },
   {
     id: 'muscle_car',
     displayName: 'Classic muscle car',
     source: 'glb',
-    modelPath: '/assets/vehicles/models/muscle_car.glb',
+    modelPath: localAsset('assets/vehicles/models/muscle_car.glb'),
     color: '#2f9289',
   },
   {
     id: 'pickup_truck',
     displayName: 'Pickup truck',
     source: 'glb',
-    modelPath: '/assets/vehicles/models/pickup_truck.glb',
+    modelPath: localAsset('assets/vehicles/models/pickup_truck.glb'),
     color: '#d6c198',
   },
   {
     id: 'city_hatchback',
     displayName: 'Small city hatchback',
     source: 'glb',
-    modelPath: '/assets/vehicles/models/city_hatchback.glb',
+    modelPath: localAsset('assets/vehicles/models/city_hatchback.glb'),
     color: '#337d8f',
   },
   {
     id: 'classic_coupe',
     displayName: 'Vintage coupe',
     source: 'glb',
-    modelPath: '/assets/vehicles/models/classic_coupe.glb',
+    modelPath: localAsset('assets/vehicles/models/classic_coupe.glb'),
     color: '#bf4a42',
   },
   {
@@ -526,8 +528,8 @@ export function getVehicleDefinition(id: VehicleId): VehicleDefinition | undefin
 }
 
 /**
- * Get the default (procedural) vehicle definition.
+ * Get the default bundled GLB vehicle definition.
  */
 export function getDefaultVehicle(): VehicleDefinition {
-  return VEHICLE_CATALOGUE.find((v) => v.id === 'procedural_default')!
+  return VEHICLE_CATALOGUE.find((v) => v.id === 'dacia_logan_inspired_sedan')!
 }
