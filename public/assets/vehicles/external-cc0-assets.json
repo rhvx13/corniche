@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "licensePolicy": "Only assets explicitly published under CC0 1.0 are listed for bundling.",
+  "vehicles": [
+    {
+      "id": "mint_realistic_modern_sedan",
+      "name": "Realistic Modern Car",
+      "format": "glb",
+      "downloadUrl": "https://mint.gg/free-3d-models/download/realistic-modern-car.glb",
+      "sourcePage": "https://mint.gg/free-3d-models/realistic-modern-car",
+      "license": "CC0-1.0",
+      "triangles": 19326,
+      "fileSize": "1.9 MB",
+      "notes": "Static textured PBR sedan. Preserve embedded textures; create a separate wheel rig before using as a player car."
+    },
+    {
+      "id": "mint_red_sports_car",
+      "name": "Red Sports Car",
+      "format": "glb",
+      "downloadUrl": "https://mint.gg/free-3d-models/download/red-sports-car.glb",
+      "sourcePage": "https://mint.gg/free-3d-models/red-sports-car",
+      "license": "CC0-1.0",
+      "triangles": 19408,
+      "fileSize": "1.9 MB",
+      "notes": "Static textured PBR coupe; wheels share the body mesh, so split wheel geometry before animating."
+    }
+  ],
+  "roads": [
+    {
+      "id": "mint_asphalt_road_segment",
+      "name": "Asphalt Road Segment",
+      "format": "glb",
+      "downloadUrl": "https://mint.gg/free-3d-models/download/asphalt-road-segment.glb",
+      "sourcePage": "https://mint.gg/free-3d-models/asphalt-road-segment",
+      "license": "CC0-1.0",
+      "triangles": 19740,
+      "fileSize": "1.5 MB",
+      "notes": "Static modular road prop; not a complete drivable track. Use only as a roadside/garage asset unless reworked to fit the existing road dimensions."
+    }
+  ],
+  "environmentSources": [
+    {
+      "name": "Free CC0 street props and city scenery",
+      "url": "https://mint.gg/free-3d-street-models",
+      "license": "CC0-1.0",
+      "notes": "Choose lightweight individual GLBs such as street lamps, planters, and traffic signs; avoid full diorama scenes that would duplicate the existing game world."
+    },
+    {
+      "name": "Free CC0 road and intersection models",
+      "url": "https://mint.gg/free-3d-road-models",
+      "license": "CC0-1.0",
+      "notes": "Modular road pieces and intersections; validate dimensions and orientation before integrating."
+    }
+  ]
+}
