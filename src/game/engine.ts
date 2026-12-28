@@ -1681,12 +1681,15 @@ export class GameEngine {
       this.perfTime = 0
       this.perfFrames = 0
       const prevLevel = this.qualityLevel
-      // Never downgrade quality during play; only recover on fast devices.
-      if (fps > 55 && this.qualityLevel > 0) {
+      // Adaptive quality with hysteresis: protect frame pacing on phones,
+      // then recover gradually when the GPU has sustained headroom.
+      if (fps < 48 && this.qualityLevel < 3) {
+        this.qualityLevel++
+      } else if (fps > 57 && this.qualityLevel > 0) {
         this.qualityLevel--
       }
       if (this.qualityLevel !== prevLevel) {
-        const scales = [1, 0.85, 0.72, 0.6]
+        const scales = [1, 0.88, 0.76, 0.64]
         const scale = scales[this.qualityLevel]
         const pr = Math.max(0.5, this.baseDpr * scale)
         this.renderer.setPixelRatio(pr)
