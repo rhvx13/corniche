@@ -178,6 +178,8 @@ function mulberry(seed: number) {
 interface Mover {
   obj: THREE.Object3D
   z: number
+  /** Fixed lateral offset used by distant skyline scenery. */
+  xOffset?: number
 }
 
 export class World {
@@ -959,11 +961,15 @@ export class World {
         group.add(crown)
       }
       const z = 20 - i * 36
-      group.position.set(curveOffset(z), -0.5 + slopeHeight(z), z)
+      // Skyline buildings must frame the road, never spawn on its driving lanes.
+      // Alternate both sides and keep a clear buffer beyond the sidewalks.
+      const side = i % 2 === 0 ? -1 : 1
+      const xOffset = side * (27 + (i % 4) * 2.5)
+      group.position.set(curveOffset(z) + xOffset, -0.5 + slopeHeight(z), z)
       group.rotation.y = Math.atan2(curveDerivative(z), 1)
       group.rotation.x = -Math.atan2(slopeDerivative(z), 1)
       this.scene.add(group)
-      this.skyline.push({ obj: group, z: group.position.z })
+      this.skyline.push({ obj: group, z: group.position.z, xOffset })
     }
   }
 
@@ -1335,7 +1341,7 @@ export class World {
     for (const s of this.skyline) {
       s.z += dz
       if (s.z > SCENERY_WRAP) s.z -= TOTAL
-      s.obj.position.set(curveOffset(s.z), slopeHeight(s.z), s.z)
+      s.obj.position.set(curveOffset(s.z) + (s.xOffset ?? 0), slopeHeight(s.z), s.z)
       s.obj.rotation.y = Math.atan2(curveDerivative(s.z), 1)
       s.obj.rotation.x = -Math.atan2(slopeDerivative(s.z), 1)
     }
