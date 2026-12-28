@@ -18,7 +18,7 @@ function finish(key: string, c: HTMLCanvasElement, opts: { repeat?: boolean; srg
     tex.wrapT = THREE.RepeatWrapping
   }
   if (opts.srgb !== false) tex.colorSpace = THREE.SRGBColorSpace
-  tex.anisotropy = 2
+  tex.anisotropy = 4
   cache.set(key, tex)
   return tex
 }
