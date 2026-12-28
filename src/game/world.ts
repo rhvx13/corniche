@@ -537,28 +537,30 @@ export class World {
       this.road.push({ obj: group, z })
     }
 
-    // Planar reflection on the wet road: a mirror camera renders the scene
-    // each frame, and the puddles / wet film blend it over the asphalt.
-    const reflectW = Math.max(256, Math.round(window.innerWidth * Math.min(window.devicePixelRatio || 1, 1.35) * reflectionScale))
-    const reflectH = Math.max(128, Math.round((window.innerHeight || 1) * Math.min(window.devicePixelRatio || 1, 1.35) * reflectionScale))
-    const reflector = new Reflector(new THREE.PlaneGeometry(14.4, 286), {
-      clipBias: 0.004,
-      textureWidth: reflectW,
-      textureHeight: reflectH,
-      color: 0xb8b0a8,
-      shader: puddleReflectorShader,
-      multisample: 0,
-    })
-    reflector.rotation.x = -Math.PI / 2
-    reflector.position.set(0, 0.008, -113)
-    const rm = reflector.material as THREE.ShaderMaterial
-    rm.transparent = true
-    rm.depthWrite = false
-    rm.uniforms.uPuddleMap.value = puddleMaskTexture()
-    // Share the scroll uniform with the road material so puddles line up.
-    rm.uniforms.uPuddleScroll = this.scroll
-    reflector.renderOrder = 1
-    this.scene.add(reflector)
+    // Planar reflection renders the entire scene a second time. Keep it on
+    // desktop only; on mobile WebViews it can exhaust GPU bandwidth/context
+    // and leave a transparent black canvas when gameplay adds dynamic objects.
+    if (reflectionScale > 0) {
+      const reflectW = Math.max(256, Math.round(window.innerWidth * Math.min(window.devicePixelRatio || 1, 1.35) * reflectionScale))
+      const reflectH = Math.max(128, Math.round((window.innerHeight || 1) * Math.min(window.devicePixelRatio || 1, 1.35) * reflectionScale))
+      const reflector = new Reflector(new THREE.PlaneGeometry(14.4, 286), {
+        clipBias: 0.004,
+        textureWidth: reflectW,
+        textureHeight: reflectH,
+        color: 0xb8b0a8,
+        shader: puddleReflectorShader,
+        multisample: 0,
+      })
+      reflector.rotation.x = -Math.PI / 2
+      reflector.position.set(0, 0.008, -113)
+      const rm = reflector.material as THREE.ShaderMaterial
+      rm.transparent = true
+      rm.depthWrite = false
+      rm.uniforms.uPuddleMap.value = puddleMaskTexture()
+      rm.uniforms.uPuddleScroll = this.scroll
+      reflector.renderOrder = 1
+      this.scene.add(reflector)
+    }
   }
 
   /* ---------------- street lights ---------------- */
