@@ -18,6 +18,8 @@ export type VehicleId =
   | 'classic_coupe'
   | 'tevy_five_door_hatchback'
   | 'kenney_sports_hatchback'
+  | 'mint_realistic_modern_sedan'
+  | 'mint_red_sports_car'
   | 'procedural_default'
 
 export type VehicleSource = 'procedural' | 'glb' | 'glb-yup'
@@ -37,6 +39,20 @@ export interface VehicleDefinition {
 const localAsset = (path: string) => `${import.meta.env.BASE_URL}${path.replace(/^\/+/, '')}`
 
 export const VEHICLE_CATALOGUE: VehicleDefinition[] = [
+  {
+    id: 'mint_realistic_modern_sedan',
+    displayName: 'سيدان واقعية حديثة',
+    source: 'glb-yup',
+    modelPath: 'https://cdn.mint.gg/owned-artifacts/a60a5a2cef62fb81063937cdadca51d8dce06bd6f2336c466f22bbfd9282a922',
+    color: '#dce3e8',
+  },
+  {
+    id: 'mint_red_sports_car',
+    displayName: 'كوبيه رياضية حمراء',
+    source: 'glb-yup',
+    modelPath: 'https://mint.gg/free-3d-models/download/red-sports-car.glb',
+    color: '#d72b32',
+  },
   {
     id: 'dacia_logan_inspired_sedan',
     displayName: 'سيدان عائلية (لوجان ستايل)',
@@ -353,8 +369,8 @@ export async function buildPlayerCarFromGLB(
   try {
     tpl = await getGlbTemplate(modelPath)
   } catch (err) {
-    console.error(`Could not load GLB vehicle ${modelPath}; using the procedural car instead.`, err)
-    return buildPlayerCar(color)
+    console.error(`Could not load GLB vehicle ${modelPath}.`, err)
+    throw new Error(`تعذر تحميل موديل السيارة: ${modelPath}`, { cause: err })
   }
 
   const m = vehicleMaterials()
@@ -450,8 +466,8 @@ export async function buildPlayerCarFromYUpGLB(
   try {
     gltf = await new GLTFLoader().loadAsync(modelPath)
   } catch (err) {
-    console.warn(`Could not load Y-up GLB vehicle ${modelPath}; using the procedural car instead.`, err)
-    return buildPlayerCar(color)
+    console.error(`Could not load Y-up GLB vehicle ${modelPath}.`, err)
+    throw new Error(`تعذر تحميل موديل السيارة: ${modelPath}`, { cause: err })
   }
 
   const root = new THREE.Group()
@@ -535,10 +551,16 @@ function carIdHash(id: string): number {
 /**
  * Light traffic car built from any bundled GLB vehicle definition: body and
  * wheels merged into one mesh, plus a shared blob shadow and tail glow.
- * Falls back to the procedural traffic variant when the model cannot load.
+ * External model failures are propagated; primitive box cars are never shown.
  */
 export async function buildTrafficCarFromDefinition(vehicle: VehicleDefinition): Promise<THREE.Group> {
   const m = vehicleMaterials()
+  if (vehicle.source === 'glb-yup' && vehicle.modelPath) {
+    const car = await buildPlayerCarFromYUpGLB(vehicle.modelPath, vehicle.color ?? '#ff7326')
+    for (const flame of car.flames) flame.visible = false
+    car.flameGlow.visible = false
+    return car.root
+  }
   if (vehicle.source === 'glb' && vehicle.modelPath) {
     try {
       const tpl = await getGlbTemplate(vehicle.modelPath)
@@ -559,11 +581,11 @@ export async function buildTrafficCarFromDefinition(vehicle: VehicleDefinition):
       group.add(glow)
       return group
     } catch (err) {
-      console.warn(`Could not load GLB traffic ${vehicle.modelPath}; using procedural traffic.`, err)
+      console.warn(`Could not load GLB traffic ${vehicle.modelPath}.`, err)
+      throw new Error(`تعذر تحميل موديل مركبة المرور: ${vehicle.modelPath}`, { cause: err })
     }
   }
-  const variants = getTrafficVariants()
-  return variants[carIdHash(vehicle.id) % variants.length].make()
+  throw new Error(`مركبة المرور بلا ملف GLB صالح: ${vehicle.id}`)
 }
 
 /**
@@ -590,5 +612,5 @@ export function getVehicleDefinition(id: VehicleId): VehicleDefinition | undefin
  * Get the default bundled GLB vehicle definition.
  */
 export function getDefaultVehicle(): VehicleDefinition {
-  return VEHICLE_CATALOGUE.find((v) => v.id === 'dacia_logan_inspired_sedan')!
+  return VEHICLE_CATALOGUE.find((v) => v.id === 'mint_realistic_modern_sedan')!
 }
