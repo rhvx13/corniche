@@ -246,6 +246,8 @@ export class GameEngine {
 
   // Drift: accumulated sideways momentum when steering at speed with boost.
   private driftForce = 0
+  private headingAngle = 0
+  private trafficModelsReady = false
 
   // Checkpoint gate.
   private gateActive = false
@@ -335,6 +337,7 @@ export class GameEngine {
     // Curved circular-arc road, wet PBR asphalt with env reflections.
     this.world = new World(this.scene)
     this.car = buildPlayerCar()
+    this.car.root.visible = false
     // Enable shadow casting for the player car.
     this.car.root.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
@@ -363,7 +366,7 @@ export class GameEngine {
     const token = ++this.rivalToken
     let car: PlayerCar
     try {
-      const definition = getVehicleDefinition('modern_sports_coupe')
+      const definition = getVehicleDefinition('mint_red_sports_car')
       if (!definition) return
       car = await buildPlayerCarFromDefinition(definition)
     } catch {
@@ -435,7 +438,7 @@ export class GameEngine {
 
   /** Replace the temporary traffic meshes with all bundled 3D vehicle models. */
   private async upgradeTrafficModels() {
-    const definitions = VEHICLE_CATALOGUE.filter((v) => v.source === 'glb' && v.modelPath)
+    const definitions = VEHICLE_CATALOGUE.filter((v) => v.source === 'glb-yup' && v.modelPath)
     const built = await Promise.all(definitions.map(async (definition) => {
       try {
         return await buildTrafficCarFromDefinition(definition)
@@ -444,7 +447,10 @@ export class GameEngine {
       }
     }))
     const prototypes = built.filter((group): group is THREE.Group => group !== null)
-    if (this.disposed || prototypes.length === 0) return
+    if (this.disposed || prototypes.length === 0) {
+      console.warn('[Corniche] Real traffic models could not be loaded; traffic spawning is disabled instead of showing placeholder cars.')
+      return
+    }
 
     for (let i = 0; i < this.traffic.length; i++) {
       const trafficCar = this.traffic[i]
@@ -465,6 +471,7 @@ export class GameEngine {
       this.scene.add(model)
       trafficCar.group = model
     }
+    this.trafficModelsReady = true
   }
 
   private initPools() {
@@ -1015,12 +1022,13 @@ export class GameEngine {
     this.boostAmount = 0
     this.boostEmpty = false
     this.driftForce = 0
+    this.headingAngle = 0
     this.countdown = this.mode === 'race' ? RACE.countdown : 0
     this.raceTime = 0
     this.rivalDistance = 0
     this.challengeDone = false
     this.challengeProgress = 0
-    this.timeLeft = this.mode === 'endless' ? START_TIME : this.challenge ? this.challenge.time : 0
+    this.timeLeft = this.mode === 'endless' ? START_TIME : this.mode === 'challenge' && this.challenge ? this.challenge.time : 0
     this.distance = 0
     this.checkpoint = 0
     this.nextCheckpointAt = 600
@@ -1051,8 +1059,11 @@ export class GameEngine {
     this.car.root.position.set(curveOffset(0), slopeHeight(0), 0)
     this.distanceSinceWave = 0
     this.nextWaveGap = 74
-    const starts = [-112, -180, -250, -322]
-    for (const z of starts) this.spawnWave(z, 0)
+    if (this.mode === 'free') this.spawnMenuTraffic()
+    else {
+      const starts = [-112, -180, -250, -322]
+      for (const z of starts) this.spawnWave(z, 0)
+    }
   }
 
   private endRun(won = false) {
@@ -1222,6 +1233,7 @@ export class GameEngine {
   }
 
   private spawnMenuTraffic() {
+    if (!this.trafficModelsReady) return
     let slot = 0
     for (let i = 0; i < 8 && slot < this.traffic.length; i++) {
       const car = this.traffic[slot++]
@@ -1246,6 +1258,7 @@ export class GameEngine {
   }
 
   private spawnWave(z: number, level: number) {
+    if (!this.trafficModelsReady) return
     const freeLane = Math.floor(Math.random() * 4)
     const others = [0, 1, 2, 3].filter((l) => l !== freeLane)
     // Shuffle the occupied candidates.
@@ -1270,7 +1283,7 @@ export class GameEngine {
       car.speed = LANE_SPEEDS[lane]
       car.passed = false
       car.collided = false
-      car.group.visible = car.z > CULL_Z
+      car.group.visible = this.trafficModelsReady && car.z > CULL_Z
       car.group.position.set(car.x + curveOffset(car.z), slopeHeight(car.z), car.z)
       car.group.rotation.y = Math.atan2(curveDerivative(car.z), 1)
       car.group.rotation.x = -Math.atan2(slopeDerivative(car.z), 1)
@@ -1356,7 +1369,7 @@ export class GameEngine {
     }
 
     // Timer (race mode uses its own clock that counts up).
-    if (this.mode !== 'race') {
+    if (this.mode !== 'race' && this.mode !== 'free') {
       this.timeLeft -= dt
       if (this.timeLeft <= 0) {
         if (this.mode === 'challenge' && this.challenge && this.updateChallenge()) {
@@ -1429,11 +1442,13 @@ export class GameEngine {
     this.vx += (targetVx - this.vx) * (1 - Math.exp(-dt * 8.5))
 
     // Drift: when boosting + steering at high speed, build sideways momentum.
-    const driftBuild = Math.abs(steerInput) * (this.boosting ? 1.0 : 0.3) * (this.speed / 40)
-    this.driftForce += (driftBuild - this.driftForce) * (1 - Math.exp(-dt * 3.0))
-    this.driftForce *= Math.exp(-dt * 1.2)
-    // Apply drift as extra lateral velocity.
-    const driftVx = steerInput * this.driftForce * 4.5
+    const handbrakeDrift = this.controls.brake && Math.abs(steerInput) > 0.08 && this.speed > 18
+    const driftBuild = Math.abs(steerInput) * (handbrakeDrift ? 1.65 : this.boosting ? 1.0 : 0.52) * (this.speed / 38)
+    this.driftForce += (driftBuild - this.driftForce) * (1 - Math.exp(-dt * (handbrakeDrift ? 5.4 : 3.4)))
+    this.driftForce *= Math.exp(-dt * (handbrakeDrift ? 0.48 : 0.9))
+    // Lateral slip builds naturally when steering at speed; handbrake makes it stronger.
+    const driftVx = steerInput * this.driftForce * (handbrakeDrift ? 8.0 : 5.6)
+    this.headingAngle += (steerInput * (0.08 + this.speed / BOOST_MAX * 0.2) - this.headingAngle) * (1 - Math.exp(-dt * (handbrakeDrift ? 3.8 : 5.6)))
     this.playerX += (this.vx + driftVx) * dt
     if (this.playerX > MAX_X) {
       this.playerX = MAX_X
@@ -1477,7 +1492,7 @@ export class GameEngine {
 
     // Waves keep coming.
     this.distanceSinceWave += this.speed * dt
-    if (this.distanceSinceWave >= this.nextWaveGap) {
+    if (this.mode !== 'free' && this.distanceSinceWave >= this.nextWaveGap) {
       this.distanceSinceWave -= this.nextWaveGap
       this.spawnWave(SPAWN_Z, this.checkpoint)
       this.nextWaveGap = Math.max(58, 86 - this.checkpoint * 5.2) + rand(0, 17)
@@ -1586,7 +1601,7 @@ export class GameEngine {
         rand(1.4, 2.8),
       )
     }
-    this.emitEvent('crash', 'طرطق!', this.mode === 'race' ? 'خسرتي الوقت' : `-${COLLISION_PENALTY} ثواني`, 'red')
+    this.emitEvent('crash', 'طرطق!', this.mode === 'free' ? 'رجّع السيارة للمسار' : this.mode === 'race' ? 'خسرتي الوقت' : `-${COLLISION_PENALTY} ثواني`, 'red')
     this.emitStats(true)
     // The "no crash" challenge ends on the first hit.
     if (this.mode === 'challenge' && this.challenge?.kind === 'noCrash') {
@@ -1749,13 +1764,14 @@ export class GameEngine {
     this.car.root.position.y = slopeHeight(0)
     this.car.root.position.z = 0
     // Align the car with the road tangent at the player's position.
-    this.car.root.rotation.y = Math.atan2(curveDerivative(0), 1)
+    this.car.root.rotation.y = Math.atan2(curveDerivative(0), 1) + this.headingAngle
     this.car.root.rotation.x = -Math.atan2(slopeDerivative(0), 1)
     const vxNorm = clamp(this.vx / 12.5, -1.15, 1.15)
     const idleBob = this.reducedMotion ? 0 : Math.sin(this.elapsed * 2.2) * 0.008
 
-    this.car.chassis.rotation.z = vxNorm * 0.062 + (over ? 0 : 0)
-    this.car.chassis.rotation.y = -vxNorm * 0.05
+    const slide = clamp(this.driftForce / 1.2, 0, 1)
+    this.car.chassis.rotation.z = vxNorm * (0.075 + slide * 0.12)
+    this.car.chassis.rotation.y = -vxNorm * (0.08 + slide * 0.24)
     this.car.chassis.rotation.x = this.chassisPitch
     this.car.chassis.position.y = idleBob * (playing ? 1.6 : 1)
 
@@ -1966,7 +1982,7 @@ export class GameEngine {
       score: this.phase === 'menu' ? 0 : this.currentScore(),
       speed: Math.round(this.speed * 3.6),
       time: Math.max(0, this.timeLeft),
-      timeTotal: this.mode === 'endless' ? START_TIME : this.challenge ? this.challenge.time : 0,
+      timeTotal: this.mode === 'endless' ? START_TIME : this.mode === 'challenge' && this.challenge ? this.challenge.time : 0,
       distance: Math.floor(this.distance),
       checkpoint: this.checkpoint,
       nextCheckpoint: Math.max(0, Math.ceil(this.nextCheckpointAt - this.distance)),
