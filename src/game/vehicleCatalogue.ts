@@ -19,7 +19,7 @@ export type VehicleId =
   | 'tevy_five_door_hatchback'
   | 'kenney_sports_hatchback'
   | 'mint_realistic_modern_sedan'
-  | 'mint_red_sports_car'
+  | 'mint_green_sports_car'
   | 'procedural_default'
 
 export type VehicleSource = 'procedural' | 'glb' | 'glb-yup'
@@ -47,11 +47,11 @@ export const VEHICLE_CATALOGUE: VehicleDefinition[] = [
     color: '#dce3e8',
   },
   {
-    id: 'mint_red_sports_car',
-    displayName: 'كوبيه رياضية حمراء',
+    id: 'mint_green_sports_car',
+    displayName: 'كوبيه رياضية خضراء',
     source: 'glb-yup',
-    modelPath: 'https://mint.gg/free-3d-models/download/red-sports-car.glb',
-    color: '#d72b32',
+    modelPath: 'https://cdn.mint.gg/owned-artifacts/dd322a70526f19c1f472436d7f3bd9631d969debb5148809449bf6fc7a8a858e',
+    color: '#218c65',
   },
   {
     id: 'dacia_logan_inspired_sedan',
