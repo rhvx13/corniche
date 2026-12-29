@@ -1,10 +1,11 @@
-export type GameMode = 'endless' | 'race' | 'challenge'
+export type GameMode = 'free' | 'endless' | 'race' | 'challenge'
 export type ControlScheme = 'auto' | 'manual' | 'drag' | 'tilt' | 'onehand'
 
 export type GraphicsPreset = 'performance' | 'balanced' | 'high' | 'ultra'
 
 export const MODE_LABELS: Record<GameMode, string> = {
-  endless: 'طرقة حرة',
+  free: 'قيادة حرة',
+  endless: 'تحدي الوقت',
   race: 'سباق',
   challenge: 'تحدي',
 }
@@ -27,6 +28,7 @@ export const CONTROL_SCHEME_HINTS: Record<ControlScheme, string> = {
 
 /** Each mode starts with its own default control scheme. */
 export const MODE_SCHEME: Record<GameMode, ControlScheme> = {
+  free: 'manual',
   endless: 'auto',
   race: 'manual',
   challenge: 'drag',
