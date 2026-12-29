@@ -114,9 +114,6 @@ export function MenuScreen(props: Props) {
               <span>ابدأ اللعب</span>
               <span className="btn-arrow" aria-hidden="true"><ArrowLeft size={20} strokeWidth={2.4} /></span>
             </button>
-            <button type="button" className="btn btn--ghost btn--hero" onClick={() => setSettingsOpen(true)}>
-              <Settings size={17} /> الإعدادات
-            </button>
           </div>
         </div>
       ) : (
