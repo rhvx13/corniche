@@ -160,9 +160,9 @@ export class GameEngine {
   private vehicleRequest = 0
 
   // Game mode, challenge and control scheme.
-  private mode: GameMode = 'endless'
+  private mode: GameMode = 'free'
   private challenge: ChallengeDef | null = null
-  private controlScheme: ControlScheme = 'auto'
+  private controlScheme: ControlScheme = 'manual'
   private analogSteer: number | null = null
   private countdown = 0
   private raceTime = 0
@@ -472,6 +472,10 @@ export class GameEngine {
       trafficCar.group = model
     }
     this.trafficModelsReady = true
+    if (this.mode === 'free' && (this.phase === 'menu' || this.phase === 'playing')) {
+      this.clearTraffic()
+      this.spawnMenuTraffic()
+    }
   }
 
   private initPools() {
