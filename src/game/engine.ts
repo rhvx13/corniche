@@ -1027,7 +1027,7 @@ export class GameEngine {
     this.boostEmpty = false
     this.driftForce = 0
     this.headingAngle = 0
-    this.countdown = this.mode === 'race' ? RACE.countdown : 0
+    this.countdown = this.mode === 'race' ? RACE.countdown : 3
     this.raceTime = 0
     this.rivalDistance = 0
     this.challengeDone = false
@@ -1677,12 +1677,12 @@ export class GameEngine {
 
   private onCheckpoint() {
     this.checkpoint++
-    if (this.mode !== 'race') this.timeLeft += CHECKPOINT_BONUS
+    if (this.mode !== 'race' && this.mode !== 'free') this.timeLeft += CHECKPOINT_BONUS
     this.bonusScore += 500
     this.nitro = Math.min(100, this.nitro + 24)
     this.lastTickSecond = -1
     this.audio.play('checkpoint')
-    const bonus = this.mode === 'race' ? '+500 نقطة' : `+${CHECKPOINT_BONUS} ثواني · +500 نقطة`
+    const bonus = this.mode === 'race' || this.mode === 'free' ? '+500 نقطة' : `+${CHECKPOINT_BONUS} ثواني · +500 نقطة`
     this.emitEvent('checkpoint', 'نقطة تفتيش!', bonus, 'mint')
     this.nextCheckpointAt += 600 + this.checkpoint * 28
     this.emitStats(true)
