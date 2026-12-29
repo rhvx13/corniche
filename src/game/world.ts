@@ -150,9 +150,7 @@ export class World {
   private pedestrians: Pedestrian[] = []
   private trafficSignals: TrafficSignal[] = []
   private streetVehicles: StreetVehicle[] = []
-  private lamps: { x: number; z: number; side: number; rotY: number }[] = []
-  private lampPoles!: THREE.InstancedMesh
-  private lampBulbs!: THREE.InstancedMesh
+  private lamps: { x: number; z: number; side: number; rotY: number; root: THREE.Group | null }[] = []
   private lampPools!: THREE.InstancedMesh
   private lampBeams!: THREE.InstancedMesh
   private lampGlow!: THREE.Points
@@ -646,29 +644,7 @@ export class World {
   /* ---------------- street lights ---------------- */
 
   private buildLamps() {
-    const poleGeo = combine([
-      { geo: new THREE.CylinderGeometry(0.18, 0.25, 0.5, 8), pos: [0, 0.25, 0] },
-      { geo: new THREE.CylinderGeometry(0.085, 0.135, 6.3, 8), pos: [0, 3.15, 0] },
-      { geo: new THREE.BoxGeometry(2.4, 0.1, 0.1), pos: [1.15, 6.32, 0] },
-      { geo: new THREE.BoxGeometry(1.0, 0.16, 0.38), pos: [2.25, 6.24, 0] },
-      { geo: new THREE.BoxGeometry(0.75, 0.06, 0.12), pos: [0.45, 5.75, 0], rot: [0, 0, 0.75] },
-    ])
-    const poleMat = applyNoise(
-      new THREE.MeshStandardMaterial({
-        color: '#3a4a66',
-        roughness: 0.5,
-        metalness: 0.55,
-        normalMap: surfaceNormalTexture('metal', 1, 4),
-        normalScale: new THREE.Vector2(0.4, 0.4),
-      }),
-      1.6,
-      0.1,
-    )
-    // Emissive lamp bulbs: HDR colour, so only they bloom.
-    const bulbMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#ffd49a').multiplyScalar(2.6),
-      fog: false,
-    })
+    const count = 20
     const poolMat = new THREE.MeshBasicMaterial({
       map: poolTexture(),
       color: '#ff9848',
@@ -677,15 +653,11 @@ export class World {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     })
-
-    const count = 20
-    this.lampPoles = new THREE.InstancedMesh(poleGeo, poleMat, count)
-    this.lampBulbs = new THREE.InstancedMesh(new THREE.BoxGeometry(0.8, 0.07, 0.28), bulbMat, count)
     const poolGeo = new THREE.PlaneGeometry(1, 1)
     poolGeo.rotateX(-Math.PI / 2)
     this.lampPools = new THREE.InstancedMesh(poolGeo, poolMat, count)
     this.lampPools.renderOrder = 1
-    // Fake volumetric light shafts under every lamp head (one instanced draw call).
+
     const beamGeo = new THREE.ConeGeometry(1, 1, 10, 1, true)
     beamGeo.translate(0, -0.5, 0)
     const beamMat = new THREE.MeshBasicMaterial({
@@ -699,7 +671,7 @@ export class World {
     })
     this.lampBeams = new THREE.InstancedMesh(beamGeo, beamMat, count)
     this.lampBeams.renderOrder = 2
-    for (const mesh of [this.lampPoles, this.lampBulbs, this.lampPools, this.lampBeams]) {
+    for (const mesh of [this.lampPools, this.lampBeams]) {
       mesh.frustumCulled = false
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
       this.scene.add(mesh)
@@ -724,14 +696,39 @@ export class World {
     this.lampGlow.frustumCulled = false
     this.scene.add(this.lampGlow)
 
-    // Rain particles (optional, toggled via setRain).
     this.createRain()
-
     for (let j = 0; j < 10; j++) {
       const baseZ = 40 - j * 24
-      this.lamps.push({ x: -8.55, z: baseZ - 6, side: -1, rotY: 0 })
-      this.lamps.push({ x: 8.55, z: baseZ + 6, side: 1, rotY: Math.PI })
+      this.lamps.push({ x: -8.55, z: baseZ - 6, side: -1, rotY: 0, root: null })
+      this.lamps.push({ x: 8.55, z: baseZ + 6, side: 1, rotY: Math.PI, root: null })
     }
+
+    const url = 'https://mint.gg/free-3d-models/download/modern-led-street-light.glb'
+    void new GLTFLoader().loadAsync(url).then((gltf) => {
+      const source = gltf.scene
+      source.updateMatrixWorld(true)
+      const bounds = new THREE.Box3().setFromObject(source)
+      const size = bounds.getSize(new THREE.Vector3())
+      const center = bounds.getCenter(new THREE.Vector3())
+      this.lamps.forEach((lamp) => {
+        const model = source.clone(true)
+        model.position.set(-center.x, -bounds.min.y, -center.z)
+        model.traverse((obj) => {
+          const mesh = obj as THREE.Mesh
+          if (mesh.isMesh) {
+            mesh.castShadow = true
+            mesh.receiveShadow = true
+          }
+        })
+        const root = new THREE.Group()
+        root.add(model)
+        root.scale.setScalar(7.1 / Math.max(0.1, size.y))
+        this.scene.add(root)
+        lamp.root = root
+      })
+    }).catch((error) => {
+      console.warn('[Corniche] Real street-light model could not be loaded.', error)
+    })
   }
 
   private updateLamps(dz: number) {
@@ -739,19 +736,13 @@ export class World {
     this.lamps.forEach((lamp, i) => {
       lamp.z += dz
       if (lamp.z > SCENERY_WRAP) lamp.z -= TOTAL
-      this.dummy.position.set(lamp.x + curveOffset(lamp.z), slopeHeight(lamp.z) + 0.14, lamp.z)
-      this.dummy.rotation.set(0, lamp.rotY, 0)
-      this.dummy.scale.setScalar(1)
-      this.dummy.updateMatrix()
-      this.lampPoles.setMatrixAt(i, this.dummy.matrix)
+      if (lamp.root) {
+        lamp.root.position.set(lamp.x + curveOffset(lamp.z), slopeHeight(lamp.z) + 0.14, lamp.z)
+        lamp.root.rotation.y = Math.atan2(curveDerivative(lamp.z), 1) + lamp.rotY
+        lamp.root.rotation.x = -Math.atan2(slopeDerivative(lamp.z), 1)
+      }
 
       const headX = lamp.x + (lamp.side === 1 ? -2.25 : 2.25) + curveOffset(lamp.z)
-      this.dummy.position.set(headX, 6.31 + slopeHeight(lamp.z), lamp.z)
-      this.dummy.rotation.set(0, 0, 0)
-      this.dummy.scale.setScalar(1)
-      this.dummy.updateMatrix()
-      this.lampBulbs.setMatrixAt(i, this.dummy.matrix)
-
       this.dummy.position.set(headX * 0.9, 0.047 + slopeHeight(lamp.z), lamp.z + 1.5)
       this.dummy.scale.set(15, 1, 22)
       this.dummy.updateMatrix()
@@ -761,12 +752,9 @@ export class World {
       this.dummy.scale.set(2.6, 5.7, 3.4)
       this.dummy.updateMatrix()
       this.lampBeams.setMatrixAt(i, this.dummy.matrix)
-
       pos.setXYZ(i, headX, 6.15 + slopeHeight(lamp.z), lamp.z)
     })
     pos.needsUpdate = true
-    this.lampPoles.instanceMatrix.needsUpdate = true
-    this.lampBulbs.instanceMatrix.needsUpdate = true
     this.lampPools.instanceMatrix.needsUpdate = true
     this.lampBeams.instanceMatrix.needsUpdate = true
   }
