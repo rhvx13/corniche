@@ -129,6 +129,7 @@ interface Pedestrian {
 interface TrafficSignal {
   lamps: THREE.MeshStandardMaterial[]
   phaseOffset: number
+  root: THREE.Group
 }
 
 interface StreetVehicle {
@@ -185,6 +186,7 @@ export class World {
     this.buildLights()
     this.buildSea()
     this.buildRoad()
+    this.loadTrafficSignalModels()
     this.buildGuide()
     this.buildLamps()
     this.buildPalms()
@@ -455,8 +457,9 @@ export class World {
     curbGeo.dispose()
 
     // Railing along the sea edge: posts + two rails, merged once.
-    const postGeo = new THREE.BoxGeometry(0.07, 1.05, 0.07)
-    const railGeo = new THREE.BoxGeometry(0.08, 0.08, SEG_LEN)
+    const postGeo = new THREE.CylinderGeometry(0.045, 0.075, 1.05, 10)
+    const railGeo = new THREE.CylinderGeometry(0.045, 0.045, SEG_LEN, 10)
+    railGeo.rotateX(Math.PI / 2)
     const railParts = [
       { geo: railGeo, pos: [0, 1.18, 0] as [number, number, number] },
       { geo: railGeo, pos: [0, 0.84, 0] as [number, number, number] },
@@ -505,7 +508,8 @@ export class World {
       emissive: '#7a4a12',
       emissiveIntensity: 0.18,
     })
-    const humpBaseGeo = new THREE.BoxGeometry(13.7, 0.12, 0.72)
+    const humpBaseGeo = new THREE.CylinderGeometry(0.11, 0.11, 13.7, 24)
+    humpBaseGeo.rotateZ(Math.PI / 2)
     const humpStripeUnit = new THREE.BoxGeometry(1.45, 0.025, 0.74)
     const humpStripesGeo = combine(
       Array.from({ length: 7 }, (_, stripe) => ({
@@ -523,11 +527,7 @@ export class World {
       })),
     )
     cwUnit.dispose()
-    const signalPoleMat = new THREE.MeshStandardMaterial({ color: '#39414a', metalness: 0.62, roughness: 0.4 })
-    const signalHousingMat = new THREE.MeshStandardMaterial({ color: '#111820', roughness: 0.55 })
-    const signalPoleGeo = new THREE.CylinderGeometry(0.075, 0.12, 5.3, 8)
-    const signalHousingGeo = new THREE.BoxGeometry(0.5, 1.42, 0.48)
-    const signalBulbGeo = new THREE.SphereGeometry(0.145, 10, 8)
+    const signalBulbGeo = new THREE.SphereGeometry(0.145, 14, 12)
 
     for (let i = 0; i < SEG_COUNT; i++) {
       const group = new THREE.Group()
@@ -560,12 +560,7 @@ export class World {
       // Side-mounted Moroccan-style traffic lights; no signal hardware blocks a lane.
       if (i % 6 === 3) {
         const signal = new THREE.Group()
-        const pole = new THREE.Mesh(signalPoleGeo, signalPoleMat)
-        pole.position.set(10.7, 2.65, -SEG_LEN * 0.28)
-        signal.add(pole)
-        const housing = new THREE.Mesh(signalHousingGeo, signalHousingMat)
-        housing.position.set(10.7, 5.7, -SEG_LEN * 0.28)
-        signal.add(housing)
+        signal.visible = false
         const lampMats = [
           new THREE.MeshStandardMaterial({ color: '#4b1515', emissive: '#ff2525', emissiveIntensity: 1.5, roughness: 0.3 }),
           new THREE.MeshStandardMaterial({ color: '#4a3512', emissive: '#ffbd32', emissiveIntensity: 0.05, roughness: 0.3 }),
@@ -577,7 +572,7 @@ export class World {
           signal.add(bulb)
         }
         group.add(signal)
-        this.trafficSignals.push({ lamps: lampMats, phaseOffset: i * 1.7 })
+        this.trafficSignals.push({ lamps: lampMats, phaseOffset: i * 1.7, root: signal })
       }
 
       const z = 30 - i * SEG_LEN
@@ -588,6 +583,34 @@ export class World {
       this.road.push({ obj: group, z })
     }
 
+  }
+
+  private loadTrafficSignalModels() {
+    const url = 'https://mint.gg/free-3d-models/download/three-lamp-traffic-light.glb'
+    void new GLTFLoader().loadAsync(url).then((gltf) => {
+      const source = gltf.scene
+      source.updateMatrixWorld(true)
+      const bounds = new THREE.Box3().setFromObject(source)
+      const size = bounds.getSize(new THREE.Vector3())
+      const center = bounds.getCenter(new THREE.Vector3())
+      const scale = 5.3 / Math.max(0.1, size.y)
+      this.trafficSignals.forEach((signal) => {
+        const model = source.clone(true)
+        model.scale.setScalar(scale)
+        model.position.set(10.7 - center.x * scale, -bounds.min.y * scale, -SEG_LEN * 0.28 - center.z * scale)
+        model.traverse((obj) => {
+          const mesh = obj as THREE.Mesh
+          if (mesh.isMesh) {
+            mesh.castShadow = true
+            mesh.receiveShadow = true
+          }
+        })
+        signal.root.add(model)
+        signal.root.visible = true
+      })
+    }).catch((error) => {
+      console.warn('[Corniche] Real traffic-light model could not be loaded.', error)
+    })
   }
 
   /* ---------------- driving guide ---------------- */
