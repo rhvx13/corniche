@@ -43,7 +43,7 @@ function loadVehicle(): VehicleId {
     }
     if (raw && VEHICLE_CATALOGUE.some((v) => v.id === raw && v.source === 'glb-yup')) return raw as VehicleId
   } catch {
-    // Storage can be blocked; fall back to the procedural car.
+    // Storage can be blocked; use the external CC0 3D sedan.
   }
   return DEFAULT_VEHICLE
 }
@@ -55,7 +55,7 @@ function loadScheme(): ControlScheme {
   } catch {
     // ignore
   }
-  return 'auto'
+  return 'manual'
 }
 
 function loadGraphicsPreset(): GraphicsPreset {
@@ -65,7 +65,7 @@ function loadGraphicsPreset(): GraphicsPreset {
   } catch {
     // ignore
   }
-  return 'ultra'
+  return 'high'
 }
 
 function loadGuide(): boolean {
