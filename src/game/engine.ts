@@ -366,7 +366,7 @@ export class GameEngine {
     const token = ++this.rivalToken
     let car: PlayerCar
     try {
-      const definition = getVehicleDefinition('mint_red_sports_car')
+      const definition = getVehicleDefinition('mint_green_sports_car')
       if (!definition) return
       car = await buildPlayerCarFromDefinition(definition)
     } catch {
@@ -438,7 +438,7 @@ export class GameEngine {
 
   /** Replace the temporary traffic meshes with all bundled 3D vehicle models. */
   private async upgradeTrafficModels() {
-    const definitions = VEHICLE_CATALOGUE.filter((v) => v.source === 'glb-yup' && v.modelPath)
+    const definitions = VEHICLE_CATALOGUE.filter((v) => v.id.startsWith('mint_') && v.source === 'glb-yup' && v.modelPath)
     const built = await Promise.all(definitions.map(async (definition) => {
       try {
         return await buildTrafficCarFromDefinition(definition)
