@@ -211,6 +211,7 @@ export class GameEngine {
   private bloomPass: UnrealBloomPass | null = null
   private speedBlurPass: ShaderPass | null = null
   private rivalToken = 0
+  private rivalModelReady = false
 
   phase: Phase = 'menu'
   private controls: Record<Control, boolean> = { left: false, right: false, brake: false, boost: false, gas: false }
@@ -383,6 +384,7 @@ export class GameEngine {
     const old = this.rival
     if (old) this.scene.remove(old.root)
     this.rival = car
+    this.rivalModelReady = true
     const rz = this.distance - this.rivalDistance
     this.rival.root.position.set(1.7 + curveOffset(rz), slopeHeight(rz), rz)
     this.rival.root.rotation.y = Math.atan2(curveDerivative(rz), 1)
@@ -773,6 +775,7 @@ export class GameEngine {
         continue
       }
       const cloned = this.clonePlayerCar(p.name, p.color)
+      cloned.root.visible = false
       cloned.root.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
           obj.castShadow = true
@@ -805,7 +808,7 @@ export class GameEngine {
   private async upgradeRemoteCar(id: string, color?: string) {
     const entry = this.remoteCars.get(id)
     if (!entry) return
-    const models = VEHICLE_CATALOGUE.filter((v) => v.source === 'glb')
+    const models = VEHICLE_CATALOGUE.filter((v) => v.id.startsWith('mint_') && v.source === 'glb-yup' && v.modelPath)
     if (models.length === 0) return
     const def = models[Math.floor(Math.random() * models.length)]
     let car: PlayerCar
@@ -820,7 +823,7 @@ export class GameEngine {
     const old = current.car
     car.root.position.copy(old.root.position)
     car.root.rotation.copy(old.root.rotation)
-    car.root.visible = old.root.visible
+    car.root.visible = true
     car.root.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         obj.castShadow = true
@@ -1136,7 +1139,7 @@ export class GameEngine {
   private updateRival() {
     const raceOn = this.mode === 'race' && this.phase !== 'menu'
     if (this.rival) {
-      this.rival.root.visible = raceOn
+      this.rival.root.visible = raceOn && this.rivalModelReady
       if (raceOn) {
         const z = clamp(this.distance - this.rivalDistance, -220, 30)
         this.rival.root.position.set(1.7 + curveOffset(z), slopeHeight(z), z)
