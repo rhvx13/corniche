@@ -1437,7 +1437,7 @@ export class GameEngine {
     // Steering. Buttons/keys, or the drag pad's analog value.
     const keySteer = (this.controls.right ? 1 : 0) - (this.controls.left ? 1 : 0)
     const steerInput = this.analogSteer !== null ? clamp(this.analogSteer + keySteer, -1, 1) : keySteer
-    const steerMax = this.boosting ? 11.2 : this.controls.brake ? 9.6 : 12.8
+    const steerMax = this.boosting ? 7.4 : this.controls.brake ? 6.0 : 7.0
     const targetVx = steerInput * steerMax
     this.vx += (targetVx - this.vx) * (1 - Math.exp(-dt * 8.5))
 
@@ -1447,7 +1447,7 @@ export class GameEngine {
     this.driftForce += (driftBuild - this.driftForce) * (1 - Math.exp(-dt * (handbrakeDrift ? 5.4 : 3.4)))
     this.driftForce *= Math.exp(-dt * (handbrakeDrift ? 0.48 : 0.9))
     // Lateral slip builds naturally when steering at speed; handbrake makes it stronger.
-    const driftVx = steerInput * this.driftForce * (handbrakeDrift ? 8.0 : 5.6)
+    const driftVx = steerInput * this.driftForce * (handbrakeDrift ? 4.1 : 2.3)
     this.headingAngle += (steerInput * (0.08 + this.speed / BOOST_MAX * 0.2) - this.headingAngle) * (1 - Math.exp(-dt * (handbrakeDrift ? 3.8 : 5.6)))
     this.playerX += (this.vx + driftVx) * dt
     if (this.playerX > MAX_X) {
