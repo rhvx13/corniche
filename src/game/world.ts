@@ -1,11 +1,11 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js'
 
 import asphaltPhoto from '../assets/asphalt.webp'
 import pavingPhoto from '../assets/paving.webp'
 import {
   applyNoise,
-  contactAOTexture,
   fireTexture,
   roadMaterial,
   sunShaftTexture,
@@ -13,12 +13,10 @@ import {
 } from './fx'
 import {
   checkpointTexture,
-  facadeTexture,
   glowTexture,
   photoTexture,
   poolTexture,
   shaftTexture,
-  signTexture,
 } from './textures'
 import { combine, type Part } from './vehicles'
 import { buildTrafficCarFromDefinition, getVehicleDefinition, type VehicleId } from './vehicleCatalogue'
@@ -96,114 +94,8 @@ const FOG_COLOR = 0xc9855c
 const FOG_NEAR = 95
 const FOG_FAR = 520
 
-/**
- * Box whose side faces use material 0 and top/bottom use material 1.
- * Two draw calls instead of six for the default six-material box.
- */
-function roofedBox(w: number, h: number, d: number) {
-  const geo = new THREE.BoxGeometry(w, h, d)
-  geo.clearGroups()
-  geo.addGroup(0, 6, 0) // +x
-  geo.addGroup(6, 6, 0) // -x
-  geo.addGroup(12, 6, 1) // +y
-  geo.addGroup(18, 6, 1) // -y
-  geo.addGroup(24, 6, 0) // +z
-  geo.addGroup(30, 6, 0) // -z
-  return geo
-}
 
-/**
- * Unlit facade material with parallax occlusion mapping: the window height
- * map lives in the texture alpha channel (wall high, glass recessed).
- */
-function facadePomMaterial(tex: THREE.Texture) {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uMap: { value: tex },
-      uDepth: { value: 0.045 },
-      uLift: { value: 1.12 },
-      uFogColor: { value: new THREE.Color(FOG_COLOR) },
-      uFogNear: { value: FOG_NEAR },
-      uFogFar: { value: FOG_FAR },
-      uSunDir: { value: SUN_DIR },
-    },
-    vertexShader: /* glsl */ `
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
-      varying vec3 vNormalW;
-      void main() {
-        vUv = uv;
-        vNormalW = normalize(mat3(modelMatrix) * normal);
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform sampler2D uMap;
-      uniform float uDepth;
-      uniform float uLift;
-      uniform vec3 uFogColor;
-      uniform float uFogNear;
-      uniform float uFogFar;
-      uniform vec3 uSunDir;
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
-      varying vec3 vNormalW;
-      float fxHash(vec3 p) {
-        p = fract(p * 0.3183099 + 0.1);
-        p *= 17.0;
-        return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-      }
-      float fxNoise(vec3 p) {
-        vec3 i = floor(p);
-        vec3 f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(mix(fxHash(i), fxHash(i + vec3(1.0, 0.0, 0.0)), f.x),
-              mix(fxHash(i + vec3(0.0, 1.0, 0.0)), fxHash(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
-          mix(mix(fxHash(i + vec3(0.0, 0.0, 1.0)), fxHash(i + vec3(1.0, 0.0, 1.0)), f.x),
-              mix(fxHash(i + vec3(0.0, 1.0, 1.0)), fxHash(i + vec3(1.0, 1.0, 1.0)), f.x), f.y),
-          f.z);
-      }
-      void main() {
-        vec3 N = normalize(vNormalW);
-        vec3 viewW = normalize(cameraPosition - vWorldPos);
-        vec3 T = normalize(cross(vec3(0.0, 1.0, 0.0), N));
-        vec3 B = vec3(0.0, 1.0, 0.0);
-        vec3 V = vec3(dot(viewW, T), dot(viewW, B), dot(viewW, N));
-        float dist = distance(cameraPosition, vWorldPos);
-        vec2 uv = vUv;
-        float layer = 0.0;
-        vec4 tex = texture2D(uMap, uv);
-        // Parallax only for nearby facades; distant ones sample once.
-        if (dist < 170.0) {
-          vec2 delta = (V.xy / max(V.z, 0.3)) * uDepth * 0.2;
-          for (int i = 0; i < 5; i++) {
-            if (1.0 - tex.a <= layer) break;
-            uv = clamp(uv - delta, 0.002, 0.998);
-            layer += 0.2;
-            tex = texture2D(uMap, uv);
-          }
-        }
-        vec3 col = tex.rgb * uLift * (1.0 - layer * 0.3);
-        // Procedural noise over the flat wall colour.
-        float n = fxNoise(vWorldPos * 0.42) * 0.6 + fxNoise(vWorldPos * 1.7) * 0.4;
-        col *= 0.8 + 0.4 * n;
-        // Ambient occlusion: dark creases at the ground line and at wall corners.
-        float baseAO = mix(0.5, 1.0, smoothstep(0.0, 4.5, vWorldPos.y));
-        float cornerAO = mix(0.74, 1.0, smoothstep(0.0, 0.06, min(vUv.x, 1.0 - vUv.x)));
-        // Low warm sun raking across the facades.
-        float sunLit = max(dot(N, normalize(uSunDir)), 0.0);
-        col *= baseAO * cornerAO * (0.74 + 0.6 * sunLit);
-        float fog = smoothstep(uFogNear, uFogFar, dist);
-        gl_FragColor = vec4(mix(col, uFogColor, fog), 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
-  })
-}
+
 
 function mulberry(seed: number) {
   let a = seed >>> 0
@@ -252,6 +144,8 @@ export class World {
   private scene: THREE.Scene
   private road: Mover[] = []
   private blocks: Mover[] = []
+  private buildingTemplatePromise: Promise<{ model: THREE.Group; size: THREE.Vector3 }> | null = null
+  private worldTravel = 0
   private skyline: Mover[] = []
   private pedestrians: Pedestrian[] = []
   private trafficSignals: TrafficSignal[] = []
@@ -264,9 +158,7 @@ export class World {
   private lampGlow!: THREE.Points
   private rainPoints: THREE.Points | null = null
   private rainVelocities: Float32Array | null = null
-  private palms: { x: number; z: number; rot: number; scale: number }[] = []
-  private palmTrunks!: THREE.InstancedMesh
-  private palmFronds!: THREE.InstancedMesh
+  private palms: { root: THREE.Group; x: number; z: number; rot: number; scale: number }[] = []
   private seaMat!: THREE.ShaderMaterial
   private gateNeon: THREE.MeshBasicMaterial[] = []
   private gateBeacons: THREE.Sprite[] = []
@@ -882,343 +774,139 @@ export class World {
   /* ---------------- palm trees ---------------- */
 
   private buildPalms() {
-    const trunkParts = []
-    for (let i = 0; i < 5; i++) {
-      trunkParts.push({
-        geo: new THREE.CylinderGeometry(0.2 - i * 0.022, 0.25 - i * 0.024, 1.18, 7),
-        pos: [0.03 * i * i, 0.55 + i * 1.04, 0] as [number, number, number],
-      })
-    }
-    const trunkGeo = combine(trunkParts)
-    trunkParts.forEach((p) => p.geo.dispose())
-
-    const blade = new THREE.ConeGeometry(0.5, 3.6, 5, 1)
-    blade.translate(0, 1.8, 0)
-    const frondParts: Part[] = []
-    for (let i = 0; i < 9; i++) {
-      const angle = (i / 9) * Math.PI * 2 + 0.3
-      const tilt = -1.88 - (i % 2) * 0.2
-      frondParts.push({
-        geo: blade,
-        scale: [1, 1, 0.14] as [number, number, number],
-        rot: [0, angle, tilt] as [number, number, number],
-        pos: [0.38, 5.22, 0] as [number, number, number],
-      })
-    }
-    frondParts.push(
-      { geo: blade, scale: [0.9, 0.85, 0.14], rot: [0, 0.6, -0.5], pos: [0.38, 5.2, 0] },
-      { geo: blade, scale: [0.9, 0.8, 0.14], rot: [0, 3.6, -0.85], pos: [0.38, 5.2, 0] },
-    )
-    const frondGeo = combine(frondParts)
-    blade.dispose()
-
-    const trunkMat = applyNoise(
-      new THREE.MeshStandardMaterial({
-        color: '#5c4636',
-        roughness: 0.88,
-        metalness: 0.02,
-        normalMap: surfaceNormalTexture('concrete', 1, 3),
-        normalScale: new THREE.Vector2(0.9, 0.9),
-      }),
-      1.5,
-      0.14,
-    )
-    // Unlit frond shader with a cheap translucency term: leaves glow when the
-    // sun sits behind them from the camera's point of view.
-    const frondMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uLightDir: { value: SUN_DIR },
-        uFogColor: { value: new THREE.Color(FOG_COLOR) },
-        uFogNear: { value: FOG_NEAR },
-        uFogFar: { value: FOG_FAR },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        varying vec3 vWorldPos;
-        varying vec3 vNormalW;
-        void main() {
-          vUv = uv;
-          vec3 n = normal;
-          vec4 wp = vec4(position, 1.0);
-          #ifdef USE_INSTANCING
-            n = mat3(instanceMatrix) * n;
-            wp = instanceMatrix * wp;
-          #endif
-          vNormalW = normalize(mat3(modelMatrix) * n);
-          wp = modelMatrix * wp;
-          vWorldPos = wp.xyz;
-          gl_Position = projectionMatrix * viewMatrix * wp;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform vec3 uLightDir;
-        uniform vec3 uFogColor;
-        uniform float uFogNear;
-        uniform float uFogFar;
-        varying vec2 vUv;
-        varying vec3 vWorldPos;
-        varying vec3 vNormalW;
-        void main() {
-          vec3 N = normalize(vNormalW);
-          float shade = 0.35 + 0.65 * abs(dot(N, normalize(vec3(0.35, 0.6, 0.35))));
-          vec3 ray = normalize(vWorldPos - cameraPosition);
-          float back = pow(max(dot(ray, uLightDir), 0.0), 4.0);
-          float rib = 0.8 + 0.2 * abs(sin(vUv.x * 18.85));
-          vec3 base = mix(vec3(0.004, 0.018, 0.016), vec3(0.016, 0.062, 0.048), clamp(vUv.y * 1.1, 0.0, 1.0));
-          vec3 trans = vec3(0.16, 0.13, 0.045) * back * (0.25 + 0.75 * vUv.y);
-          vec3 col = (base * shade + trans) * rib;
-          float fog = smoothstep(uFogNear, uFogFar, distance(cameraPosition, vWorldPos));
-          gl_FragColor = vec4(mix(col, uFogColor, fog), 1.0);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }
-      `,
-    })
-
-    const count = 20
-    this.palmTrunks = new THREE.InstancedMesh(trunkGeo, trunkMat, count)
-    this.palmFronds = new THREE.InstancedMesh(frondGeo, frondMat, count)
-    for (const mesh of [this.palmTrunks, this.palmFronds]) {
-      mesh.frustumCulled = false
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-      this.scene.add(mesh)
-    }
-
     const rnd = mulberry(4411)
-    for (let j = 0; j < 20; j++) {
+    for (let j = 0; j < 18; j++) {
       const side = j % 2 === 0 ? -1 : 1
+      const root = new THREE.Group()
+      root.visible = false
+      this.scene.add(root)
       this.palms.push({
+        root,
         x: side < 0 ? -11.55 : 11.85,
-        z: 28 - j * 24,
+        z: 28 - j * 26,
         rot: rnd() * Math.PI * 2,
-        scale: 0.9 + rnd() * 0.22,
+        scale: 1,
       })
     }
+    const url = 'https://mint.gg/free-3d-models/download/palm-tree.glb'
+    void new GLTFLoader().loadAsync(url).then((gltf) => {
+      const source = gltf.scene
+      source.updateMatrixWorld(true)
+      const bounds = new THREE.Box3().setFromObject(source)
+      const size = bounds.getSize(new THREE.Vector3())
+      const center = bounds.getCenter(new THREE.Vector3())
+      this.palms.forEach((p) => {
+        const model = source.clone(true)
+        model.position.set(-center.x, -bounds.min.y, -center.z)
+        model.traverse((obj) => {
+          const mesh = obj as THREE.Mesh
+          if (mesh.isMesh) {
+            mesh.castShadow = true
+            mesh.receiveShadow = true
+          }
+        })
+        p.root.add(model)
+        p.scale = 7.6 / Math.max(0.1, size.y)
+        p.root.visible = true
+      })
+    }).catch((error) => {
+      console.warn('[Corniche] Real palm tree model could not be loaded.', error)
+    })
   }
 
   private updatePalms(dz: number) {
-    this.palms.forEach((p, i) => {
+    this.palms.forEach((p) => {
       p.z += dz
       if (p.z > SCENERY_WRAP) p.z -= TOTAL
-      this.dummy.position.set(p.x + curveOffset(p.z), 0.14 + slopeHeight(p.z), p.z)
-      this.dummy.rotation.set(0, p.rot, 0)
-      this.dummy.scale.setScalar(p.scale)
-      this.dummy.updateMatrix()
-      this.palmTrunks.setMatrixAt(i, this.dummy.matrix)
-      this.palmFronds.setMatrixAt(i, this.dummy.matrix)
+      p.root.position.set(p.x + curveOffset(p.z), 0.14 + slopeHeight(p.z), p.z)
+      p.root.rotation.set(0, p.rot, 0)
+      p.root.scale.setScalar(p.scale)
     })
-    this.palmTrunks.instanceMatrix.needsUpdate = true
-    this.palmFronds.instanceMatrix.needsUpdate = true
   }
 
   /* ---------------- buildings ---------------- */
 
+  private loadBuildingTemplate(): Promise<{ model: THREE.Group; size: THREE.Vector3 }> {
+    if (!this.buildingTemplatePromise) {
+      const url = 'https://mint.gg/free-3d-models/download/realistic-city-building.glb'
+      this.buildingTemplatePromise = new GLTFLoader().loadAsync(url).then((gltf) => {
+        const model = gltf.scene
+        model.updateMatrixWorld(true)
+        const bounds = new THREE.Box3().setFromObject(model)
+        const size = bounds.getSize(new THREE.Vector3())
+        const center = bounds.getCenter(new THREE.Vector3())
+        model.position.set(-center.x, -bounds.min.y, -center.z)
+        model.traverse((obj) => {
+          const mesh = obj as THREE.Mesh
+          if (mesh.isMesh) {
+            mesh.castShadow = true
+            mesh.receiveShadow = true
+          }
+        })
+        return { model, size }
+      })
+      this.buildingTemplatePromise.catch(() => {
+        this.buildingTemplatePromise = null
+      })
+    }
+    return this.buildingTemplatePromise
+  }
+
+  private createBuilding(height: number): Promise<THREE.Group> {
+    return this.loadBuildingTemplate().then(({ model, size }) => {
+      const root = new THREE.Group()
+      root.add(model.clone(true))
+      root.scale.setScalar(height / Math.max(0.1, size.y))
+      return root
+    })
+  }
+
+  private currentSceneryZ(baseZ: number): number {
+    let z = baseZ + this.worldTravel
+    while (z > SCENERY_WRAP) z -= TOTAL
+    while (z < SCENERY_WRAP - TOTAL) z += TOTAL
+    return z
+  }
+
   private buildBuildings() {
     const rnd = mulberry(20261)
-    const heights = [24, 36, 19, 43, 28, 39, 23, 47, 21, 33, 41, 27, 31, 52, 26, 45, 38, 22, 49, 35]
-    const roofMat = applyNoise(
-      new THREE.MeshStandardMaterial({
-        color: '#3a3442',
-        roughness: 0.9,
-        metalness: 0.05,
-        normalMap: surfaceNormalTexture('concrete', 1, 6),
-        normalScale: new THREE.Vector2(0.6, 0.6),
-      }),
-      0.6,
-      0.12,
-    )
-    // Contact AO strip: darkens the ground where every building meets it.
-    const aoStripMat = new THREE.MeshBasicMaterial({
-      map: contactAOTexture(),
-      transparent: true,
-      depthWrite: false,
-      opacity: 0.85,
-      fog: true,
-    })
-    const balconyMetalMat = new THREE.MeshStandardMaterial({
-      color: '#53657a',
-      roughness: 0.42,
-      metalness: 0.72,
-    })
-    const balconyGlassMat = new THREE.MeshPhysicalMaterial({
-      color: '#9ccbd4',
-      roughness: 0.22,
-      metalness: 0.28,
-      transparent: true,
-      opacity: 0.32,
-      depthWrite: false,
-    })
-    const balconyUnit = new THREE.BoxGeometry(1, 1, 1)
-    const rooftopTankMat = new THREE.MeshStandardMaterial({
-      color: '#596777',
-      roughness: 0.56,
-      metalness: 0.48,
-    })
-    const facadeMats = new Map<number, THREE.ShaderMaterial>()
-    const facadeMat = (v: number) => {
-      let mat = facadeMats.get(v)
-      if (!mat) {
-        mat = facadePomMaterial(facadeTexture(v))
-        facadeMats.set(v, mat)
-      }
-      return mat
+    const count = 16
+    for (let i = 0; i < count; i++) {
+      const baseZ = 38 - i * (TOTAL / count)
+      const side = i % 2 === 0 ? 1 : -1
+      const xOffset = side * (16.8 + rnd() * 1.8)
+      const height = 18 + rnd() * 8
+      void this.createBuilding(height).then((root) => {
+        const z = this.currentSceneryZ(baseZ)
+        root.position.set(curveOffset(z) + xOffset, 0.14 + slopeHeight(z), z)
+        root.rotation.y = Math.atan2(curveDerivative(z), 1)
+        root.rotation.x = -Math.atan2(slopeDerivative(z), 1)
+        this.scene.add(root)
+        this.blocks.push({ obj: root, z, xOffset })
+      }).catch((error) => {
+        console.warn('[Corniche] Real city building model could not be loaded.', error)
+      })
     }
-    const neonColors = ['#4fe8c6', '#ffb347', '#ff6e55', '#6fd6ff', '#ff8fbf']
-    const neonMats = neonColors.map((c) => new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(1.8) }))
-    const signs: { text: string; accent: string }[] = [
-      { text: 'فندق الأطلس', accent: '#4fe8c6' },
-      { text: 'مقهى الليل', accent: '#ffb347' },
-      { text: 'سينما النور', accent: '#ff6e55' },
-      { text: 'مطعم البحر', accent: '#6fd6ff' },
-      { text: 'لايت مارت', accent: '#ff8fbf' },
-      { text: 'حلويات الأمل', accent: '#ffb347' },
-    ]
-    const signSlots = [1, 3, 5, 7, 9, 11]
-
-    for (let i = 0; i < 20; i++) {
-      const group = new THREE.Group()
-      const h = heights[i % heights.length]
-      const w = 13 + rnd() * 7
-      const d = 22 + rnd() * 8
-      const frontX = 15.6 + rnd() * 2.2
-      const cx = frontX + w / 2
-      const variant = i % 5
-      const fm = facadeMat(variant)
-      const mats = [fm, roofMat]
-      const box = new THREE.Mesh(roofedBox(w, h, d), mats)
-      box.position.set(cx, h / 2, 0)
-      box.castShadow = true
-      box.receiveShadow = true
-      group.add(box)
-
-      const tierH = 2.2 + rnd() * 1.8
-      const tierW = w * 0.55
-      const tierD = d * 0.55
-      const tier = new THREE.Mesh(roofedBox(tierW, tierH, tierD), mats)
-      tier.position.set(frontX + w * 0.28 + tierW / 2, h + tierH / 2, -d * 0.12)
-      group.add(tier)
-
-      // Recessed glass balconies and concrete slabs add real depth to the facade.
-      const balconyParts: Part[] = []
-      const glassParts: Part[] = []
-      for (let level = 5.1; level < h - 2.5; level += 5.5) {
-        balconyParts.push(
-          { geo: balconyUnit, pos: [frontX - 0.42, level, 0], scale: [0.86, 0.16, d * 0.82] },
-          { geo: balconyUnit, pos: [frontX - 0.88, level + 0.75, 0], scale: [0.09, 0.07, d * 0.82] },
-        )
-        glassParts.push({
-          geo: balconyUnit,
-          pos: [frontX - 0.88, level + 0.37, 0],
-          scale: [0.035, 0.62, d * 0.76],
-        })
-        for (const zPost of [-d * 0.36, -d * 0.18, 0, d * 0.18, d * 0.36]) {
-          balconyParts.push({
-            geo: balconyUnit,
-            pos: [frontX - 0.88, level + 0.37, zPost],
-            scale: [0.09, 0.74, 0.09],
-          })
-        }
-      }
-      if (balconyParts.length) {
-        const balconyFrame = new THREE.Mesh(combine(balconyParts), balconyMetalMat)
-        balconyFrame.castShadow = true
-        group.add(balconyFrame)
-        const balconyGlass = new THREE.Mesh(combine(glassParts), balconyGlassMat)
-        balconyGlass.renderOrder = 1
-        group.add(balconyGlass)
-      }
-
-      // Rooftop water tank and antenna break up the flat roof silhouette.
-      const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.72, 1.35, 12), rooftopTankMat)
-      tank.position.set(frontX + w * 0.72, h + tierH + 0.7, -d * 0.12)
-      group.add(tank)
-      const antenna = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.025, 0.045, 2.1, 6),
-        balconyMetalMat,
-      )
-      antenna.position.set(frontX + w * 0.72, h + tierH + 2.35, -d * 0.12)
-      group.add(antenna)
-
-      // Vertical neon accent on the facade.
-      const neonMat = neonMats[i % neonMats.length]
-      const stripH = h * 0.5
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.14, stripH, 0.2), neonMat)
-      strip.position.set(frontX - 0.08, 7 + stripH / 2, (i % 4 < 2 ? -1 : 1) * d * 0.34)
-      group.add(strip)
-
-      const slot = signSlots.indexOf(i)
-      if (slot >= 0) {
-        const sign = signs[slot]
-        const signMat = new THREE.MeshBasicMaterial({ map: signTexture(sign.text, sign.accent) })
-        signMat.color.setRGB(1.45, 1.45, 1.45)
-        const signMesh = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 2.0), signMat)
-        signMesh.rotation.y = -Math.PI / 2
-        signMesh.position.set(frontX - 0.1, 8.2 + rnd() * 3.5, 0)
-        group.add(signMesh)
-      }
-
-      // Crease AO on the ground at the foot of the building.
-      const aoStrip = new THREE.Mesh(new THREE.PlaneGeometry(1.5, d + 1.5), aoStripMat)
-      aoStrip.rotation.x = -Math.PI / 2
-      aoStrip.rotation.z = Math.PI
-      aoStrip.position.set(frontX - 0.75, 0.006, 0)
-      aoStrip.renderOrder = 1
-      group.add(aoStrip)
-
-      const z = 40 - i * (TOTAL / 20)
-      const citySide = i % 2 === 0 ? 1 : -1
-      group.scale.x = citySide
-      group.position.set(curveOffset(z), 0.14 + slopeHeight(z), z)
-      group.rotation.y = Math.atan2(curveDerivative(z), 1)
-      group.rotation.x = -Math.atan2(slopeDerivative(z), 1)
-      this.scene.add(group)
-      this.blocks.push({ obj: group, z })
-    }
-    balconyUnit.dispose()
   }
 
   private buildSkyline() {
     const rnd = mulberry(77031)
-    const heights = [44, 30, 62, 38, 52, 34, 72, 40, 56, 32, 48, 36, 64, 58, 42, 66]
-    const roofMat = new THREE.MeshBasicMaterial({ color: '#0a1228' })
-    const matCache = new Map<number, THREE.MeshBasicMaterial>()
-    const basic = (v: number) => {
-      let mat = matCache.get(v)
-      if (!mat) {
-        mat = new THREE.MeshBasicMaterial({ map: facadeTexture(v) })
-        mat.color.setRGB(0.72, 0.74, 0.82)
-        matCache.set(v, mat)
-      }
-      return mat
-    }
-    const crowns = ['#4fe8c6', '#ffb347', '#ff6e55']
-    for (let i = 0; i < 24; i++) {
-      const group = new THREE.Group()
-      const h = heights[i % heights.length]
-      const w = 10 + rnd() * 6
-      const d = 13 + rnd() * 8
-      const fm = basic((i + 2) % 5)
-      const body = new THREE.Mesh(roofedBox(w, h, d), [fm, roofMat])
-      body.position.y = h / 2
-      group.add(body)
-      if (i % 3 === 0) {
-        const crown = new THREE.Mesh(
-          new THREE.BoxGeometry(w * 0.7, 0.5, 0.5),
-          new THREE.MeshBasicMaterial({ color: new THREE.Color(crowns[i % crowns.length]).multiplyScalar(1.7) }),
-        )
-        crown.position.set(0, h - 2.5, d / 2 + 0.1)
-        group.add(crown)
-      }
-      const z = 20 - i * (TOTAL / 24)
-      // Skyline buildings must frame the road, never spawn on its driving lanes.
-      // Alternate both sides and keep a clear buffer beyond the sidewalks.
+    const count = 10
+    for (let i = 0; i < count; i++) {
+      const baseZ = 20 - i * (TOTAL / count)
       const side = i % 2 === 0 ? -1 : 1
-      const xOffset = side * (30 + (i % 4) * 3.2)
-      group.position.set(curveOffset(z) + xOffset, -0.5 + slopeHeight(z), z)
-      group.rotation.y = Math.atan2(curveDerivative(z), 1)
-      group.rotation.x = -Math.atan2(slopeDerivative(z), 1)
-      this.scene.add(group)
-      this.skyline.push({ obj: group, z: group.position.z, xOffset })
+      const xOffset = side * (34 + rnd() * 9)
+      const height = 22 + rnd() * 15
+      void this.createBuilding(height).then((root) => {
+        const z = this.currentSceneryZ(baseZ)
+        root.position.set(curveOffset(z) + xOffset, -0.5 + slopeHeight(z), z)
+        root.rotation.y = Math.atan2(curveDerivative(z), 1)
+        root.rotation.x = -Math.atan2(slopeDerivative(z), 1)
+        this.scene.add(root)
+        this.skyline.push({ obj: root, z, xOffset })
+      }).catch((error) => {
+        console.warn('[Corniche] Skyline building model could not be loaded.', error)
+      })
     }
   }
 
@@ -1226,35 +914,12 @@ export class World {
 
   private makePedestrian(index: number, x: number, z: number): Pedestrian {
     const root = new THREE.Group()
-    const shirtColors = ['#315a78', '#8b5a3c', '#526b54', '#6b557c', '#a45c42', '#3d6670']
-    const shirt = new THREE.MeshStandardMaterial({ color: shirtColors[index % shirtColors.length], roughness: 0.86 })
-    const trousers = new THREE.MeshStandardMaterial({ color: index % 2 ? '#293344' : '#45413d', roughness: 0.9 })
-    const skin = new THREE.MeshStandardMaterial({ color: '#bd8a65', roughness: 0.92 })
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.23, 0.62, 8), shirt)
-    torso.position.y = 1.05
-    root.add(torso)
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.145, 10, 8), skin)
-    head.position.y = 1.48
-    root.add(head)
-    const limbs: THREE.Group[] = []
-    const limb = (radius: number, length: number, mat: THREE.Material, px: number, py: number) => {
-      const pivot = new THREE.Group()
-      pivot.position.set(px, py, 0)
-      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.8, radius, length, 6), mat)
-      mesh.position.y = -length * 0.48
-      pivot.add(mesh)
-      root.add(pivot)
-      limbs.push(pivot)
-    }
-    limb(0.095, 0.66, trousers, -0.095, 0.73)
-    limb(0.095, 0.66, trousers, 0.095, 0.73)
-    limb(0.065, 0.55, shirt, -0.23, 1.23)
-    limb(0.065, 0.55, shirt, 0.23, 1.23)
+    root.visible = false
     const yawOffset = x > 0 ? -Math.PI / 2 : Math.PI / 2
     root.position.set(x + curveOffset(z), slopeHeight(z), z)
     root.rotation.y = Math.atan2(curveDerivative(z), 1) + yawOffset
     this.scene.add(root)
-    return { root, x, z, phase: index * 1.7, mixer: null, limbs, yawOffset, groundOffset: 0 }
+    return { root, x, z, phase: index * 1.7, mixer: null, limbs: [], yawOffset, groundOffset: 0 }
   }
 
   private buildPedestrians() {
@@ -1264,98 +929,31 @@ export class World {
       { x: -10.7, z: -318 }, { x: 10.7, z: -406 },
     ]
     placements.forEach((p, i) => this.pedestrians.push(this.makePedestrian(i, p.x, p.z)))
-
-    // CC0 animated walkers from Tevy. If a network request is blocked or the
-    // device is offline, the lightweight animated procedural pedestrians remain.
-    const loader = new GLTFLoader()
-    const remote = [
-      { index: 0, url: 'https://tevy.dev/models/casual-walker/v1/lod2.glb' },
-      { index: 1, url: 'https://tevy.dev/models/hiker/v1/lod2.glb' },
+    const urls = [
+      'https://tevy.dev/models/casual-walker/v1/lod2.glb',
+      'https://tevy.dev/models/hiker/v1/lod2.glb',
     ]
-    for (const item of remote) {
-      void loader.loadAsync(item.url).then((gltf) => {
-        const current = this.pedestrians[item.index]
-        if (!current) return
-        this.scene.remove(current.root)
-        const root = gltf.scene
+    const loader = new GLTFLoader()
+    void Promise.all(urls.map((url) => loader.loadAsync(url))).then((models) => {
+      this.pedestrians.forEach((person, index) => {
+        const gltf = models[index % models.length]
+        const root = cloneSkeleton(gltf.scene) as THREE.Group
         root.updateMatrixWorld(true)
         const bounds = new THREE.Box3().setFromObject(root)
         const size = bounds.getSize(new THREE.Vector3())
         const modelScale = 1.72 / Math.max(0.1, size.y)
         const groundOffset = -bounds.min.y * modelScale
         root.scale.setScalar(modelScale)
-        const walkOffset = current.yawOffset
-        root.position.set(
-          current.x + curveOffset(current.z),
-          slopeHeight(current.z) + groundOffset,
-          current.z,
-        )
-        root.rotation.y = Math.atan2(curveDerivative(current.z), 1) + walkOffset
         const mixer = new THREE.AnimationMixer(root)
         const walk = gltf.animations.find((clip) => /walk/i.test(clip.name)) ?? gltf.animations[0]
         if (walk) mixer.clipAction(walk).play()
-        this.scene.add(root)
-        this.pedestrians[item.index] = { ...current, root, mixer, limbs: [], groundOffset }
-      }).catch(() => {
-        // Keep the procedural walker; remote CC0 asset is an optional enhancement.
-      })
-    }
-  }
-
-  private makeParkedCar(x: number, z: number, index: number): StreetVehicle {
-    const root = new THREE.Group()
-    const paintColors = ['#b7c6ce', '#d9d2c2', '#637889', '#8e4d3d']
-    const paint = new THREE.MeshStandardMaterial({ color: paintColors[index % paintColors.length], metalness: 0.45, roughness: 0.38 })
-    const glass = new THREE.MeshStandardMaterial({ color: '#1a2b3a', metalness: 0.28, roughness: 0.24 })
-    const rubber = new THREE.MeshStandardMaterial({ color: '#171a1f', roughness: 0.92 })
-    const body = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.72, 1.7), paint)
-    body.position.y = 0.66
-    root.add(body)
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.72, 1.45), glass)
-    cabin.position.set(-0.18, 1.28, 0)
-    root.add(cabin)
-    for (const wx of [-1.2, 1.2]) {
-      for (const wz of [-0.88, 0.88]) {
-        const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.18, 12), rubber)
-        wheel.rotation.x = Math.PI / 2
-        wheel.position.set(wx, 0.37, wz)
-        root.add(wheel)
-      }
-    }
-    const yawOffset = x > 0 ? -Math.PI / 2 : Math.PI / 2
-    root.position.set(x + curveOffset(z), slopeHeight(z), z)
-    root.rotation.y = Math.atan2(curveDerivative(z), 1) + yawOffset
-    this.scene.add(root)
-    return { root, x, z, scale: 1, yawOffset }
-  }
-
-  private buildStreetVehicles() {
-    const slots = [
-      { x: 10.9, z: -150 }, { x: -10.9, z: -90 }, { x: 10.9, z: -270 },
-    ]
-    slots.forEach((p, i) => this.streetVehicles.push(this.makeParkedCar(p.x, p.z, i)))
-
-    // Replace every temporary parked-car placeholder with a bundled local GLB.
-    // Local files work offline and do not depend on third-party CORS or uptime.
-    const localModels: { index: number; id: VehicleId }[] = [
-      { index: 0, id: 'dacia_logan_inspired_sedan' },
-      { index: 1, id: 'classic_1970_sedan' },
-      { index: 2, id: 'modern_sports_coupe' },
-    ]
-    for (const item of localModels) {
-      const definition = getVehicleDefinition(item.id)
-      if (!definition) continue
-      void buildTrafficCarFromDefinition(definition).then((root) => {
-        const current = this.streetVehicles[item.index]
-        if (!current) return
-        this.scene.remove(current.root)
-        const yawOffset = current.x > 0 ? -Math.PI / 2 : Math.PI / 2
         root.position.set(
-          current.x + curveOffset(current.z),
-          slopeHeight(current.z),
-          current.z,
+          person.x + curveOffset(person.z),
+          slopeHeight(person.z) + groundOffset,
+          person.z,
         )
-        root.rotation.y = Math.atan2(curveDerivative(current.z), 1) + yawOffset
+        root.rotation.y = Math.atan2(curveDerivative(person.z), 1) + person.yawOffset
+        root.visible = true
         root.traverse((obj) => {
           const mesh = obj as THREE.Mesh
           if (mesh.isMesh) {
@@ -1363,12 +961,13 @@ export class World {
             mesh.receiveShadow = true
           }
         })
+        this.scene.remove(person.root)
         this.scene.add(root)
-        this.streetVehicles[item.index] = { ...current, root, scale: 1, yawOffset }
-      }).catch((error) => {
-        console.error(`Could not load parked vehicle ${item.id}`, error)
+        this.pedestrians[index] = { ...person, root, mixer, groundOffset }
       })
-    }
+    }).catch((error) => {
+      console.warn('[Corniche] Animated pedestrian models could not be loaded; placeholder people remain hidden.', error)
+    })
   }
 
   private updatePedestrians(dt: number, dz: number) {
@@ -1376,15 +975,7 @@ export class World {
       person.z += dz
       if (person.z > 34) person.z -= TOTAL
       person.phase += dt * 7
-      if (person.mixer) {
-        person.mixer.update(dt)
-      } else if (person.limbs.length >= 4) {
-        const stride = Math.sin(person.phase) * 0.48
-        person.limbs[0].rotation.x = stride
-        person.limbs[1].rotation.x = -stride
-        person.limbs[2].rotation.x = -stride * 0.72
-        person.limbs[3].rotation.x = stride * 0.72
-      }
+      person.mixer?.update(dt)
       person.root.position.set(
         person.x + curveOffset(person.z),
         slopeHeight(person.z) + person.groundOffset,
@@ -1394,12 +985,54 @@ export class World {
     }
   }
 
+  private makeParkedCar(x: number, z: number, index: number): StreetVehicle {
+    const root = new THREE.Group()
+    root.visible = false
+    root.position.set(x + curveOffset(z), slopeHeight(z), z)
+    this.scene.add(root)
+    return { root, x, z, scale: 1, yawOffset: 0 }
+  }
+
+  private buildStreetVehicles() {
+    const slots = [
+      { x: 10.9, z: -150 }, { x: -10.9, z: -90 }, { x: 10.9, z: -270 },
+    ]
+    const definitions: VehicleId[] = [
+      'mint_realistic_modern_sedan',
+      'mint_red_sports_car',
+      'tevy_five_door_hatchback',
+    ]
+    slots.forEach((p, i) => this.streetVehicles.push(this.makeParkedCar(p.x, p.z, i)))
+    definitions.forEach((id, index) => {
+      const definition = getVehicleDefinition(id)
+      if (!definition) return
+      void buildTrafficCarFromDefinition(definition).then((root) => {
+        const current = this.streetVehicles[index]
+        if (!current) return
+        this.scene.remove(current.root)
+        root.position.set(
+          current.x + curveOffset(current.z),
+          slopeHeight(current.z),
+          current.z,
+        )
+        root.rotation.y = Math.atan2(curveDerivative(current.z), 1)
+        root.rotation.x = -Math.atan2(slopeDerivative(current.z), 1)
+        root.visible = true
+        this.scene.add(root)
+        this.streetVehicles[index] = { ...current, root, scale: 1, yawOffset: 0 }
+      }).catch((error) => {
+        console.warn('[Corniche] Parked vehicle model could not be loaded.', error)
+      })
+    })
+  }
+
   private updateStreetVehicles(dz: number) {
     for (const vehicle of this.streetVehicles) {
       vehicle.z += dz
       if (vehicle.z > 38) vehicle.z -= TOTAL
       vehicle.root.position.set(vehicle.x + curveOffset(vehicle.z), slopeHeight(vehicle.z), vehicle.z)
       vehicle.root.rotation.y = Math.atan2(curveDerivative(vehicle.z), 1) + vehicle.yawOffset
+      vehicle.root.rotation.x = -Math.atan2(slopeDerivative(vehicle.z), 1)
     }
   }
 
@@ -1773,6 +1406,7 @@ export class World {
     this.time += dt
     const dz = speed * dt
 
+    this.worldTravel += dz
     for (const seg of this.road) {
       seg.z += dz
       if (seg.z > ROAD_WRAP) seg.z -= TOTAL
@@ -1783,7 +1417,7 @@ export class World {
     for (const b of this.blocks) {
       b.z += dz
       if (b.z > SCENERY_WRAP) b.z -= TOTAL
-      b.obj.position.set(curveOffset(b.z), slopeHeight(b.z), b.z)
+      b.obj.position.set(curveOffset(b.z) + (b.xOffset ?? 0), slopeHeight(b.z), b.z)
       b.obj.rotation.y = Math.atan2(curveDerivative(b.z), 1)
       b.obj.rotation.x = -Math.atan2(slopeDerivative(b.z), 1)
     }
