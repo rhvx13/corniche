@@ -1,4 +1,4 @@
-const CACHE = 'corniche-v5'
+const CACHE = 'corniche-v6'
 const CORE = [
   '/',
   '/index.html',

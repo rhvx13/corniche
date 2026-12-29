@@ -87,6 +87,22 @@ function makeDataTexture(data: Uint8Array, size: number, repeat = true) {
 /* ------------------------------------------------------------------ */
 
 const normalCache = new Map<string, THREE.Texture>()
+let surfaceAnisotropy = 4
+
+/** Set anisotropic filtering for the procedural normal and puddle maps. */
+export function setSurfaceAnisotropy(value: number) {
+  const next = Math.max(1, Math.min(16, Math.floor(value) || 1))
+  if (next === surfaceAnisotropy) return
+  surfaceAnisotropy = next
+  for (const tex of normalCache.values()) {
+    tex.anisotropy = next
+    tex.needsUpdate = true
+  }
+  if (puddleTex) {
+    puddleTex.anisotropy = next
+    puddleTex.needsUpdate = true
+  }
+}
 
 type SurfaceKind = 'asphalt' | 'paving' | 'concrete' | 'metal'
 
@@ -148,7 +164,7 @@ export function surfaceNormalTexture(kind: SurfaceKind, repeatX = 1, repeatY = 1
     }
   }
   const tex = makeDataTexture(data, size)
-  tex.anisotropy = 4
+  tex.anisotropy = surfaceAnisotropy
   tex.repeat.set(repeatX, repeatY)
   normalCache.set(key, tex)
   return tex
@@ -191,7 +207,7 @@ export function puddleMaskTexture(): THREE.Texture {
     }
   }
   puddleTex = makeDataTexture(data, size)
-  puddleTex.anisotropy = 4
+  puddleTex.anisotropy = surfaceAnisotropy
   return puddleTex
 }
 

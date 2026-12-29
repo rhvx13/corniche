@@ -1,5 +1,4 @@
 import * as THREE from 'three'
-import { Reflector } from 'three/examples/jsm/objects/Reflector.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 
 import asphaltPhoto from '../assets/asphalt.webp'
@@ -8,8 +7,6 @@ import {
   applyNoise,
   contactAOTexture,
   fireTexture,
-  puddleMaskTexture,
-  puddleReflectorShader,
   roadMaterial,
   sunShaftTexture,
   surfaceNormalTexture,
@@ -24,7 +21,7 @@ import {
   signTexture,
 } from './textures'
 import { combine, type Part } from './vehicles'
-import { buildPlayerCarFromDefinition, getVehicleDefinition, type VehicleId } from './vehicleCatalogue'
+import { buildTrafficCarFromDefinition, getVehicleDefinition, type VehicleId } from './vehicleCatalogue'
 
 export const TOTAL = 480
 const SEG_LEN = 10
@@ -36,18 +33,59 @@ const ROAD_WRAP = 90
 const SUN_ELEVATION = THREE.MathUtils.degToRad(14)
 /** Sun sits over the sea, ahead-left of the driver, so it rakes across the street. */
 const SUN_AZIMUTH = THREE.MathUtils.degToRad(16)
+/**
+ * Circular-arc coastal road. The heading is a triangle wave, so every bend is
+ * a true round arc (alternating right/left) and the loop closes every 480 m.
+ * Wrapped scenery stays seamless and the bends are perfectly round.
+ */
+const ARC_LENGTH = 40
+const ARC_ANGLE = 0.3
+const CURVE_STEP = 0.25
+const CURVE_SAMPLES = Math.round(TOTAL / CURVE_STEP)
+
+function headingAt(z: number): number {
+  const period = ARC_LENGTH * 4
+  const u = ((z % period) + period) % period
+  if (u <= ARC_LENGTH) return (ARC_ANGLE * u) / ARC_LENGTH
+  if (u <= ARC_LENGTH * 3) return ARC_ANGLE * (2 - u / ARC_LENGTH)
+  return ARC_ANGLE * (u / ARC_LENGTH - 4)
+}
+
+// Lateral offset x(z) = integral of tan(heading) dz, pre-integrated once.
+const CURVE_TABLE = (() => {
+  const table = new Float64Array(CURVE_SAMPLES + 1)
+  const fine = 20
+  const ds = CURVE_STEP / fine
+  let x = 0
+  table[0] = 0
+  for (let i = 0; i < CURVE_SAMPLES; i++) {
+    for (let k = 0; k < fine; k++) {
+      x += Math.tan(headingAt(i * CURVE_STEP + (k + 0.5) * ds)) * ds
+    }
+    table[i + 1] = x
+  }
+  return table
+})()
+
 export function curveOffset(z: number): number {
-  // Broader coastal bends with a smaller S-curve so the road feels less straight.
-  return Math.sin(z * 0.010 + 0.45) * 8.0 + Math.sin(z * 0.023) * 3.4 + Math.sin(z * 0.043 + 1.1) * 0.9
+  const t = ((z % TOTAL) + TOTAL) % TOTAL
+  const f = t / CURVE_STEP
+  const i = Math.floor(f)
+  const a = CURVE_TABLE[i]
+  const b = CURVE_TABLE[Math.min(CURVE_SAMPLES, i + 1)]
+  return a + (b - a) * (f - i)
 }
 export function curveDerivative(z: number): number {
-  return 8.0 * 0.010 * Math.cos(z * 0.010 + 0.45) + 3.4 * 0.023 * Math.cos(z * 0.023) + 0.9 * 0.043 * Math.cos(z * 0.043 + 1.1)
+  return Math.tan(headingAt(z))
 }
+
+/** Rolling road height, periodic in TOTAL so wrapped scenery never jumps. */
+const SLOPE_W = (Math.PI * 2) / TOTAL
 export function slopeHeight(z: number): number {
-  return Math.sin(z * 0.008 + 1.2) * 1.8 + Math.sin(z * 0.019) * 0.9
+  return Math.sin(z * SLOPE_W * 2) * 1.35 + Math.sin(z * SLOPE_W * 3) * 0.65
 }
 export function slopeDerivative(z: number): number {
-  return 1.8 * 0.008 * Math.cos(z * 0.008 + 1.2) + 0.9 * 0.019 * Math.cos(z * 0.019)
+  return 1.35 * SLOPE_W * 2 * Math.cos(z * SLOPE_W * 2) + 0.65 * SLOPE_W * 3 * Math.cos(z * SLOPE_W * 3)
 }
 export const SUN_DIR = new THREE.Vector3(
   -Math.cos(SUN_ELEVATION) * Math.cos(SUN_AZIMUTH),
@@ -245,14 +283,19 @@ export class World {
   private shafts: { obj: THREE.Mesh; x: number; z: number }[] = []
   private dummy = new THREE.Object3D()
   private time = 0
+  private sun!: THREE.DirectionalLight
+  private guide!: THREE.InstancedMesh
+  private guideZ: number[] = []
+  private guideEnabled = true
 
-  constructor(scene: THREE.Scene, reflectionScale = 0.5) {
+  constructor(scene: THREE.Scene) {
     this.scene = scene
     scene.fog = new THREE.Fog(FOG_COLOR, FOG_NEAR, FOG_FAR)
     this.buildSky()
     this.buildLights()
     this.buildSea()
-    this.buildRoad(reflectionScale)
+    this.buildRoad()
+    this.buildGuide()
     this.buildLamps()
     this.buildPalms()
     this.buildBuildings()
@@ -402,6 +445,7 @@ export class World {
     sun.shadow.bias = -0.0006
     sun.shadow.normalBias = 0.045
     sun.shadow.radius = 3
+    this.sun = sun
     this.scene.add(sun)
 
     // Small cool bounce from the city side so the shaded facades keep detail.
@@ -452,7 +496,7 @@ export class World {
 
   /* ---------------- road ---------------- */
 
-  private buildRoad(reflectionScale: number) {
+  private buildRoad() {
     // Photoscanned CC0 textures (Poly Haven) on PBR materials: normal maps,
     // a wet/puddle roughness map and procedural noise over the colour.
     const roadMat = roadMaterial(photoTexture(asphaltPhoto, 2, 16), this.scroll)
@@ -504,9 +548,21 @@ export class World {
 
     const roadGeo = new THREE.PlaneGeometry(14.4, SEG_LEN)
     roadGeo.rotateX(-Math.PI / 2)
+    // Both sidewalks and both curbs are merged, so each road tile costs fewer draw calls.
     const walkLeft = new THREE.BoxGeometry(5.0, 0.28, SEG_LEN)
     const walkRight = new THREE.BoxGeometry(6.0, 0.28, SEG_LEN)
+    const walkGeo = combine([
+      { geo: walkLeft, pos: [-9.7, 0, 0] },
+      { geo: walkRight, pos: [10.2, 0, 0] },
+    ])
+    walkLeft.dispose()
+    walkRight.dispose()
     const curbGeo = new THREE.BoxGeometry(0.24, 0.32, SEG_LEN)
+    const curbsGeo = combine([
+      { geo: curbGeo, pos: [-7.32, 0.01, 0] },
+      { geo: curbGeo, pos: [7.32, 0.01, 0] },
+    ])
+    curbGeo.dispose()
 
     // Railing along the sea edge: posts + two rails, merged once.
     const postGeo = new THREE.BoxGeometry(0.07, 1.05, 0.07)
@@ -550,61 +606,74 @@ export class World {
       return mesh
     }
 
+    // Shared geometry and materials for humps, crosswalks and traffic lights:
+    // built once instead of once per road tile.
+    const humpBaseMat = new THREE.MeshStandardMaterial({ color: '#25272b', roughness: 0.88 })
+    const humpStripeMat = new THREE.MeshStandardMaterial({
+      color: '#ffd15a',
+      roughness: 0.72,
+      emissive: '#7a4a12',
+      emissiveIntensity: 0.18,
+    })
+    const humpBaseGeo = new THREE.BoxGeometry(13.7, 0.12, 0.72)
+    const humpStripeUnit = new THREE.BoxGeometry(1.45, 0.025, 0.74)
+    const humpStripesGeo = combine(
+      Array.from({ length: 7 }, (_, stripe) => ({
+        geo: humpStripeUnit,
+        pos: [-5.25 + stripe * 1.75, 0.132, 0] as [number, number, number],
+      })),
+    )
+    humpStripeUnit.dispose()
+    const crosswalkMat = new THREE.MeshStandardMaterial({ color: '#f5ead4', roughness: 0.8 })
+    const cwUnit = new THREE.BoxGeometry(0.92, 0.025, 2.8)
+    const crosswalkGeo = combine(
+      Array.from({ length: 8 }, (_, stripe) => ({
+        geo: cwUnit,
+        pos: [-5.5 + stripe * 1.58, 0.018, -SEG_LEN * 0.28] as [number, number, number],
+      })),
+    )
+    cwUnit.dispose()
+    const signalPoleMat = new THREE.MeshStandardMaterial({ color: '#39414a', metalness: 0.62, roughness: 0.4 })
+    const signalHousingMat = new THREE.MeshStandardMaterial({ color: '#111820', roughness: 0.55 })
+    const signalPoleGeo = new THREE.CylinderGeometry(0.075, 0.12, 5.3, 8)
+    const signalHousingGeo = new THREE.BoxGeometry(0.5, 1.42, 0.48)
+    const signalBulbGeo = new THREE.SphereGeometry(0.145, 10, 8)
+
     for (let i = 0; i < SEG_COUNT; i++) {
       const group = new THREE.Group()
       const road = new THREE.Mesh(roadGeo, roadMat)
       road.position.y = 0.006
       road.receiveShadow = true
-      const left = new THREE.Mesh(walkLeft, paveMat)
-      left.position.set(-9.7, 0, 0)
-      const right = new THREE.Mesh(walkRight, paveMat)
-      right.position.set(10.2, 0, 0)
-      const curbL = new THREE.Mesh(curbGeo, curbMat)
-      curbL.position.set(-7.32, 0.01, 0)
-      const curbR = new THREE.Mesh(curbGeo, curbMat)
-      curbR.position.set(7.32, 0.01, 0)
+      const walk = new THREE.Mesh(walkGeo, paveMat)
+      walk.receiveShadow = true
+      const curbs = new THREE.Mesh(curbsGeo, curbMat)
       const railing = new THREE.Mesh(railingGeo, railMat)
       railing.position.set(-13.25, 0.14, 0)
-      group.add(road, left, right, curbL, curbR, railing, makeMarkings())
+      group.add(road, walk, curbs, railing, makeMarkings())
 
       // Raised speed humps every few blocks. They sit above the road surface
       // but stay low enough for player cars and traffic to pass safely.
       if (i % 5 === 2) {
         const hump = new THREE.Group()
-        const dark = new THREE.MeshStandardMaterial({ color: '#25272b', roughness: 0.88 })
-        const yellow = new THREE.MeshStandardMaterial({ color: '#ffd15a', roughness: 0.72, emissive: '#7a4a12', emissiveIntensity: 0.18 })
-        const base = new THREE.Mesh(new THREE.BoxGeometry(13.7, 0.12, 0.72), dark)
+        const base = new THREE.Mesh(humpBaseGeo, humpBaseMat)
         base.position.y = 0.06
-        hump.add(base)
-        for (let stripe = 0; stripe < 7; stripe++) {
-          const mark = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.025, 0.74), yellow)
-          mark.position.set(-5.25 + stripe * 1.75, 0.132, 0)
-          hump.add(mark)
-        }
+        hump.add(base, new THREE.Mesh(humpStripesGeo, humpStripeMat))
         hump.position.set(0, 0.015, 0)
         group.add(hump)
       }
 
       // Crosswalk markings on selected city blocks.
       if (i % 6 === 1) {
-        const crosswalk = new THREE.Group()
-        const stripeMat = new THREE.MeshStandardMaterial({ color: '#f5ead4', roughness: 0.8 })
-        for (let stripe = 0; stripe < 8; stripe++) {
-          const mark = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.025, 2.8), stripeMat)
-          mark.position.set(-5.5 + stripe * 1.58, 0.018, -SEG_LEN * 0.28)
-          crosswalk.add(mark)
-        }
-        group.add(crosswalk)
+        group.add(new THREE.Mesh(crosswalkGeo, crosswalkMat))
       }
 
       // Side-mounted Moroccan-style traffic lights; no signal hardware blocks a lane.
       if (i % 6 === 3) {
         const signal = new THREE.Group()
-        const poleMat = new THREE.MeshStandardMaterial({ color: '#39414a', metalness: 0.62, roughness: 0.4 })
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.12, 5.3, 8), poleMat)
+        const pole = new THREE.Mesh(signalPoleGeo, signalPoleMat)
         pole.position.set(10.7, 2.65, -SEG_LEN * 0.28)
         signal.add(pole)
-        const housing = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.42, 0.48), new THREE.MeshStandardMaterial({ color: '#111820', roughness: 0.55 }))
+        const housing = new THREE.Mesh(signalHousingGeo, signalHousingMat)
         housing.position.set(10.7, 5.7, -SEG_LEN * 0.28)
         signal.add(housing)
         const lampMats = [
@@ -613,7 +682,7 @@ export class World {
           new THREE.MeshStandardMaterial({ color: '#123d27', emissive: '#22e678', emissiveIntensity: 0.05, roughness: 0.3 }),
         ]
         for (let lamp = 0; lamp < 3; lamp++) {
-          const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.145, 10, 8), lampMats[lamp])
+          const bulb = new THREE.Mesh(signalBulbGeo, lampMats[lamp])
           bulb.position.set(10.7, 6.18 - lamp * 0.45, -SEG_LEN * 0.28 + 0.26)
           signal.add(bulb)
         }
@@ -629,30 +698,57 @@ export class World {
       this.road.push({ obj: group, z })
     }
 
-    // Planar reflection renders the entire scene a second time. Keep it on
-    // desktop only; on mobile WebViews it can exhaust GPU bandwidth/context
-    // and leave a transparent black canvas when gameplay adds dynamic objects.
-    if (reflectionScale > 0) {
-      const reflectW = Math.max(256, Math.round(window.innerWidth * Math.min(window.devicePixelRatio || 1, 1.35) * reflectionScale))
-      const reflectH = Math.max(128, Math.round((window.innerHeight || 1) * Math.min(window.devicePixelRatio || 1, 1.35) * reflectionScale))
-      const reflector = new Reflector(new THREE.PlaneGeometry(14.4, 286), {
-        clipBias: 0.004,
-        textureWidth: reflectW,
-        textureHeight: reflectH,
-        color: 0xb8b0a8,
-        shader: puddleReflectorShader,
-        multisample: 0,
-      })
-      reflector.rotation.x = -Math.PI / 2
-      reflector.position.set(0, 0.008, -113)
-      const rm = reflector.material as THREE.ShaderMaterial
-      rm.transparent = true
-      rm.depthWrite = false
-      rm.uniforms.uPuddleMap.value = puddleMaskTexture()
-      rm.uniforms.uPuddleScroll = this.scroll
-      reflector.renderOrder = 1
-      this.scene.add(reflector)
+  }
+
+  /* ---------------- driving guide ---------------- */
+
+  /** Soft neon chevrons along the road centre that show the bend ahead. */
+  private buildGuide() {
+    const bar = new THREE.BoxGeometry(0.15, 0.02, 0.9)
+    const chevron = combine([
+      { geo: bar, pos: [-0.22, 0, 0.02], rot: [0, -0.55, 0] },
+      { geo: bar, pos: [0.22, 0, 0.02], rot: [0, 0.55, 0] },
+    ])
+    bar.dispose()
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#5ff5d8').multiplyScalar(1.9),
+      transparent: true,
+      opacity: 0.5,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    })
+    const count = 16
+    this.guide = new THREE.InstancedMesh(chevron, mat, count)
+    this.guide.frustumCulled = false
+    this.guide.renderOrder = 1
+    this.guide.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    this.scene.add(this.guide)
+    for (let i = 0; i < count; i++) this.guideZ.push(2 - i * 9)
+    this.updateGuide(0)
+  }
+
+  private updateGuide(dz: number) {
+    this.guide.visible = this.guideEnabled
+    if (!this.guideEnabled) return
+    const count = this.guideZ.length
+    for (let i = 0; i < count; i++) {
+      let z = this.guideZ[i] + dz
+      if (z > 6) z -= count * 9
+      this.guideZ[i] = z
+      this.dummy.position.set(curveOffset(z), 0.04 + slopeHeight(z), z)
+      this.dummy.rotation.set(-Math.atan2(slopeDerivative(z), 1), Math.atan2(curveDerivative(z), 1), 0)
+      const s = 0.92 + 0.14 * Math.sin(this.time * 4.6 - i * 0.7)
+      this.dummy.scale.set(s, 1, s)
+      this.dummy.updateMatrix()
+      this.guide.setMatrixAt(i, this.dummy.matrix)
     }
+    this.guide.instanceMatrix.needsUpdate = true
+  }
+
+  setGuideVisible(visible: boolean) {
+    this.guideEnabled = visible
+    this.guide.visible = visible
   }
 
   /* ---------------- street lights ---------------- */
@@ -1249,11 +1345,10 @@ export class World {
     for (const item of localModels) {
       const definition = getVehicleDefinition(item.id)
       if (!definition) continue
-      void buildPlayerCarFromDefinition(definition).then((vehicle) => {
+      void buildTrafficCarFromDefinition(definition).then((root) => {
         const current = this.streetVehicles[item.index]
         if (!current) return
         this.scene.remove(current.root)
-        const root = vehicle.root
         const yawOffset = current.x > 0 ? -Math.PI / 2 : Math.PI / 2
         root.position.set(
           current.x + curveOffset(current.z),
@@ -1388,7 +1483,7 @@ export class World {
 
   private createRain() {
     // Fewer particles on phones to keep the frame rate smooth.
-    const count = window.matchMedia('(pointer: coarse)').matches ? 600 : 1200
+    const count = window.matchMedia('(pointer: coarse)').matches ? 320 : 640
     const positions = new Float32Array(count * 3)
     const velocities = new Float32Array(count * 3)
     for (let i = 0; i < count; i++) {
@@ -1420,6 +1515,21 @@ export class World {
 
   setRain(enabled: boolean) {
     if (this.rainPoints) this.rainPoints.visible = enabled
+  }
+
+  /** Shadow map size in px, or null to turn the sun shadow pass off. */
+  setShadowQuality(size: number | null) {
+    if (size === null) {
+      this.sun.castShadow = false
+      return
+    }
+    const shadow = this.sun.shadow
+    if (!this.sun.castShadow || shadow.mapSize.x !== size) {
+      shadow.mapSize.set(size, size)
+      shadow.map?.dispose()
+      shadow.map = null
+    }
+    this.sun.castShadow = true
   }
 
   setTimeOfDay(t: number) {
@@ -1684,6 +1794,7 @@ export class World {
       s.obj.rotation.y = Math.atan2(curveDerivative(s.z), 1)
       s.obj.rotation.x = -Math.atan2(slopeDerivative(s.z), 1)
     }
+    this.updateGuide(dz)
     this.updateLamps(dz)
     this.updatePalms(dz)
     this.updateFires(dz)

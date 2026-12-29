@@ -624,3 +624,11 @@ export function createTrafficVariants(): TrafficVariant[] {
   }))
 }
 
+let trafficVariantCache: TrafficVariant[] | null = null
+
+/** Cached procedural traffic variants (fallback for the 3D GLB traffic). */
+export function getTrafficVariants(): TrafficVariant[] {
+  if (!trafficVariantCache) trafficVariantCache = createTrafficVariants()
+  return trafficVariantCache
+}
+

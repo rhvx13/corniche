@@ -1,7 +1,8 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { applyNoise } from './fx'
-import { buildPlayerCar, vehicleBase, vehicleMaterials, type PlayerCar } from './vehicles'
+import { buildPlayerCar, getTrafficVariants, vehicleBase, vehicleMaterials, type PlayerCar } from './vehicles'
 
 // Vehicle definitions from vehicles.json
 export type VehicleId =
@@ -38,70 +39,70 @@ const localAsset = (path: string) => `${import.meta.env.BASE_URL}${path.replace(
 export const VEHICLE_CATALOGUE: VehicleDefinition[] = [
   {
     id: 'dacia_logan_inspired_sedan',
-    displayName: 'Dacia Logan-inspired sedan',
+    displayName: 'سيدان عائلية (لوجان ستايل)',
     source: 'glb',
     modelPath: localAsset('assets/vehicles/models/dacia_logan_inspired_sedan.glb'),
     color: '#ff7326',
   },
   {
     id: 'classic_1970_sedan',
-    displayName: 'Classic 1970s sedan',
+    displayName: 'سيدان كلاسيكية 1970',
     source: 'glb',
     modelPath: localAsset('assets/vehicles/models/classic_1970_sedan.glb'),
     color: '#3b79b9',
   },
   {
     id: 'modern_sports_coupe',
-    displayName: 'Modern sports coupe',
+    displayName: 'كوبيه رياضية عصرية',
     source: 'glb',
     modelPath: localAsset('assets/vehicles/models/modern_sports_coupe.glb'),
     color: '#b8c2d0',
   },
   {
     id: 'jdm_hatchback',
-    displayName: 'JDM compact hatchback',
+    displayName: 'هاتشباك يابانية رياضية',
     source: 'glb',
     modelPath: localAsset('assets/vehicles/models/jdm_hatchback.glb'),
     color: '#7457b4',
   },
   {
     id: 'luxury_sedan',
-    displayName: 'Luxury executive sedan',
+    displayName: 'سيدان فخمة',
     source: 'glb',
     modelPath: localAsset('assets/vehicles/models/luxury_sedan.glb'),
     color: '#bf4a42',
   },
   {
     id: 'suv',
-    displayName: 'Modern SUV',
+    displayName: 'سيارة SUV عائلية',
     source: 'glb',
     modelPath: localAsset('assets/vehicles/models/suv.glb'),
     color: '#dfd1b3',
   },
   {
     id: 'muscle_car',
-    displayName: 'Classic muscle car',
+    displayName: 'عضلات كلاسيكية',
     source: 'glb',
     modelPath: localAsset('assets/vehicles/models/muscle_car.glb'),
     color: '#2f9289',
   },
   {
     id: 'pickup_truck',
-    displayName: 'Pickup truck',
+    displayName: 'بيكاب 4x4',
     source: 'glb',
     modelPath: localAsset('assets/vehicles/models/pickup_truck.glb'),
     color: '#d6c198',
   },
   {
     id: 'city_hatchback',
-    displayName: 'Small city hatchback',
+    displayName: 'هاتشباك مدينة صغيرة',
     source: 'glb',
     modelPath: localAsset('assets/vehicles/models/city_hatchback.glb'),
     color: '#337d8f',
   },
   {
     id: 'classic_coupe',
-    displayName: 'Vintage coupe',
+    displayName: 'كوبيه فينتاج',
     source: 'glb',
     modelPath: localAsset('assets/vehicles/models/classic_coupe.glb'),
     color: '#bf4a42',
@@ -159,6 +160,8 @@ interface PreparedGlb {
   body: THREE.BufferGeometry
   /** Ordered front-left, front-right, rear-left, rear-right. */
   wheels: PreparedWheel[]
+  /** Body + wheels baked into one mesh, used by the light traffic cars. */
+  combined: THREE.BufferGeometry
 }
 
 interface Soup {
@@ -281,9 +284,23 @@ async function prepareGlb(modelPath: string): Promise<PreparedGlb> {
   }
   wheelGeos.sort((a, b) => Number(b.front) - Number(a.front))
 
+  // Traffic cars do not need turning wheels, so bake body + wheels into one
+  // mesh: every rival then costs a single draw call for its geometry.
+  const combinedParts: THREE.BufferGeometry[] = [bodyGeo]
+  for (const w of wheelGeos) {
+    const g = w.geometry.clone()
+    g.translate(w.center.x, w.center.y, w.center.z)
+    combinedParts.push(g)
+  }
+  const combinedGeo = mergeGeometries(combinedParts, false)
+  for (const g of combinedParts.slice(1)) g.dispose()
+  if (!combinedGeo) throw new Error(`Could not merge vehicle geometry for ${modelPath}`)
+  combinedGeo.computeBoundingSphere()
+
   return {
     body: bodyGeo,
     wheels: wheelGeos.map(({ geometry, center, front }) => ({ geometry, center, front })),
+    combined: combinedGeo,
   }
 }
 
@@ -505,6 +522,48 @@ export async function buildPlayerCarFromYUpGLB(
     }
   })
   return { root, chassis, wheels: [], flames, flameGlow, tailMat, tailGlowMat }
+}
+
+let trafficShadowGeo: THREE.PlaneGeometry | null = null
+
+function carIdHash(id: string): number {
+  let h = 0
+  for (let i = 0; i < id.length; i++) h = (Math.imul(h, 31) + id.charCodeAt(i)) | 0
+  return Math.abs(h)
+}
+
+/**
+ * Light traffic car built from any bundled GLB vehicle definition: body and
+ * wheels merged into one mesh, plus a shared blob shadow and tail glow.
+ * Falls back to the procedural traffic variant when the model cannot load.
+ */
+export async function buildTrafficCarFromDefinition(vehicle: VehicleDefinition): Promise<THREE.Group> {
+  const m = vehicleMaterials()
+  if (vehicle.source === 'glb' && vehicle.modelPath) {
+    try {
+      const tpl = await getGlbTemplate(vehicle.modelPath)
+      const group = new THREE.Group()
+      const body = new THREE.Mesh(tpl.combined, glbPaint())
+      body.castShadow = true
+      body.receiveShadow = true
+      group.add(body)
+      if (!trafficShadowGeo) trafficShadowGeo = new THREE.PlaneGeometry(3.3, 5.8)
+      const shadow = new THREE.Mesh(trafficShadowGeo, m.shadow)
+      shadow.rotation.x = -Math.PI / 2
+      shadow.position.y = 0.03
+      shadow.renderOrder = 2
+      group.add(shadow)
+      const glow = new THREE.Sprite(m.tailGlow)
+      glow.position.set(0, 0.72, 2.42)
+      glow.scale.set(2.5, 1.0, 1)
+      group.add(glow)
+      return group
+    } catch (err) {
+      console.warn(`Could not load GLB traffic ${vehicle.modelPath}; using procedural traffic.`, err)
+    }
+  }
+  const variants = getTrafficVariants()
+  return variants[carIdHash(vehicle.id) % variants.length].make()
 }
 
 /**

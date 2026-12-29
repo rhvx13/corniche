@@ -48,6 +48,8 @@ interface Props {
   onControlSchemeChange: (scheme: ControlScheme) => void
   graphicsPreset: GraphicsPreset
   onGraphicsPresetChange: (preset: GraphicsPreset) => void
+  guideEnabled?: boolean
+  onGuideChange?: (enabled: boolean) => void
   cameraHeight: number
   onCameraHeightChange: (height: number) => void
   records: ModeRecords
@@ -82,6 +84,8 @@ export function MenuScreen({
   onControlSchemeChange,
   graphicsPreset,
   onGraphicsPresetChange,
+  guideEnabled = true,
+  onGuideChange,
   cameraHeight,
   onCameraHeightChange,
   records,
@@ -253,7 +257,7 @@ export function MenuScreen({
         <div className="menu-row">
           <span className="menu-row-label">
             <Car size={14} aria-hidden="true" />
-            السيارة
+            السيارة · {VEHICLE_CATALOGUE.filter((v) => v.source === 'glb').length} موديلات 3D
           </span>
           <select
             className="menu-select"
@@ -275,11 +279,21 @@ export function MenuScreen({
             <label>
               <span>جودة الرسومات</span>
               <select value={graphicsPreset} onChange={(e) => onGraphicsPresetChange(e.target.value as GraphicsPreset)}>
+                <option value="ultra">8K فائقة</option>
                 <option value="high">عالية</option>
                 <option value="balanced">متوازنة</option>
                 <option value="performance">أداء أسرع</option>
               </select>
             </label>
+            {onGuideChange && (
+              <label>
+                <span>دليل الطريق</span>
+                <select value={guideEnabled ? 'on' : 'off'} onChange={(e) => onGuideChange(e.target.value === 'on')}>
+                  <option value="on">شغال</option>
+                  <option value="off">مطفي</option>
+                </select>
+              </label>
+            )}
             <label>
               <span>ارتفاع الكاميرا</span>
               <input
@@ -292,7 +306,9 @@ export function MenuScreen({
               />
             </label>
           </div>
-          <p className="menu-hint">الجودة العالية كتستعمل أقصى وضوح مناسب للجهاز، والجودة كتتكيّف تلقائياً للحفاظ على سلاسة اللعب.</p>
+          <p className="menu-hint">
+            8K فائقة: أعلى وضوح ممكن (حتى 7680×4320 على الأجهزة القادرة) مع أفضل الظلال والانعكاسات. الجودة كتتكيّف تلقائياً باش تبقى اللعبة سلسة.
+          </p>
         </details>
 
         <div className="menu-cta">

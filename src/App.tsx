@@ -27,6 +27,7 @@ const RECORDS_KEY = 'corniche-records-v1'
 const KEYS_KEY = 'corniche-keys-v1'
 const GRAPHICS_KEY = 'corniche-graphics-v1'
 const CAMERA_HEIGHT_KEY = 'corniche-camera-height-v1'
+const GUIDE_KEY = 'corniche-guide-v1'
 
 // Default vehicle if none selected: the high-poly GLB sedan.
 const DEFAULT_VEHICLE: VehicleId = 'dacia_logan_inspired_sedan'
@@ -60,11 +61,19 @@ function loadScheme(): ControlScheme {
 function loadGraphicsPreset(): GraphicsPreset {
   try {
     const raw = localStorage.getItem(GRAPHICS_KEY)
-    if (raw === 'performance' || raw === 'balanced' || raw === 'high') return raw
+    if (raw === 'performance' || raw === 'balanced' || raw === 'high' || raw === 'ultra') return raw
   } catch {
     // ignore
   }
-  return 'high'
+  return 'ultra'
+}
+
+function loadGuide(): boolean {
+  try {
+    return localStorage.getItem(GUIDE_KEY) !== '0'
+  } catch {
+    return true
+  }
 }
 
 function loadCameraHeight(): number {
@@ -164,6 +173,7 @@ export function App() {
   const [challengeId, setChallengeId] = useState<string>(() => dailyChallenge().id)
   const [controlScheme, setControlScheme] = useState<ControlScheme>(() => loadScheme())
   const [graphicsPreset, setGraphicsPreset] = useState<GraphicsPreset>(() => loadGraphicsPreset())
+  const [guideEnabled, setGuideEnabled] = useState<boolean>(() => loadGuide())
   const [cameraHeight, setCameraHeight] = useState<number>(() => loadCameraHeight())
   const [keyMap, setKeyMap] = useState<Record<string, Control>>(() => loadKeyMap())
   const [online, setOnline] = useState<boolean>(() => (typeof navigator === 'undefined' ? true : navigator.onLine))
@@ -348,6 +358,11 @@ export function App() {
     try { localStorage.setItem(GRAPHICS_KEY, graphicsPreset) } catch { /* ignore */ }
     engineRef.current?.setGraphicsPreset(graphicsPreset)
   }, [graphicsPreset, ready])
+
+  useEffect(() => {
+    try { localStorage.setItem(GUIDE_KEY, guideEnabled ? '1' : '0') } catch { /* ignore */ }
+    engineRef.current?.setGuideEnabled(guideEnabled)
+  }, [guideEnabled, ready])
 
   useEffect(() => {
     try { localStorage.setItem(CAMERA_HEIGHT_KEY, String(cameraHeight)) } catch { /* ignore */ }
@@ -682,6 +697,8 @@ export function App() {
           onControlSchemeChange={setControlScheme}
           graphicsPreset={graphicsPreset}
           onGraphicsPresetChange={setGraphicsPreset}
+          guideEnabled={guideEnabled}
+          onGuideChange={setGuideEnabled}
           cameraHeight={cameraHeight}
           onCameraHeightChange={setCameraHeight}
           records={records}

@@ -3,6 +3,24 @@ import * as THREE from 'three'
 /* Procedural canvas textures keep the game asset-free. */
 
 const cache = new Map<string, THREE.Texture>()
+const photoTextures = new Set<THREE.Texture>()
+let anisotropy = 4
+
+/** Set anisotropic filtering for all generated and photo textures. */
+export function setTextureAnisotropy(value: number) {
+  const next = Math.max(1, Math.min(16, Math.floor(value) || 1))
+  if (next === anisotropy) return
+  anisotropy = next
+  // Photo textures still downloading pick up the new value when they upload.
+  for (const tex of cache.values()) {
+    tex.anisotropy = next
+    if (tex.image) tex.needsUpdate = true
+  }
+  for (const tex of photoTextures) {
+    tex.anisotropy = next
+    if (tex.image) tex.needsUpdate = true
+  }
+}
 
 function canvas(w: number, h: number) {
   const c = document.createElement('canvas')
@@ -18,7 +36,7 @@ function finish(key: string, c: HTMLCanvasElement, opts: { repeat?: boolean; srg
     tex.wrapT = THREE.RepeatWrapping
   }
   if (opts.srgb !== false) tex.colorSpace = THREE.SRGBColorSpace
-  tex.anisotropy = 4
+  tex.anisotropy = anisotropy
   cache.set(key, tex)
   return tex
 }
@@ -29,8 +47,9 @@ export function photoTexture(url: string, repeatX: number, repeatY: number) {
   tex.wrapS = THREE.RepeatWrapping
   tex.wrapT = THREE.RepeatWrapping
   tex.colorSpace = THREE.SRGBColorSpace
-  tex.anisotropy = 2
+  tex.anisotropy = anisotropy
   tex.repeat.set(repeatX, repeatY)
+  photoTextures.add(tex)
   return tex
 }
 
