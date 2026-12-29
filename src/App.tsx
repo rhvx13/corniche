@@ -41,7 +41,7 @@ function loadVehicle(): VehicleId {
       localStorage.setItem(VEHICLE_KEY, DEFAULT_VEHICLE)
       return DEFAULT_VEHICLE
     }
-    if (raw && VEHICLE_CATALOGUE.some((v) => v.id === raw && v.source === 'glb-yup')) return raw as VehicleId
+    if (raw && VEHICLE_CATALOGUE.some((v) => v.id === raw && v.id.startsWith('mint_') && v.source === 'glb-yup')) return raw as VehicleId
   } catch {
     // Storage can be blocked; use the external CC0 3D sedan.
   }
