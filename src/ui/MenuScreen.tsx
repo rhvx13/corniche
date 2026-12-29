@@ -187,7 +187,7 @@ export function MenuScreen(props: Props) {
           <div className="menu-row">
             <span className="menu-row-label"><Car size={15} /> السيارة</span>
             <select className="menu-select" value={props.selectedVehicleId} onChange={(event) => props.onVehicleChange?.(event.target.value as VehicleId)} aria-label="اختر السيارة">
-              {VEHICLE_CATALOGUE.filter((vehicle) => vehicle.source === 'glb-yup').map((vehicle) => (
+              {VEHICLE_CATALOGUE.filter((vehicle) => vehicle.id.startsWith('mint_') && vehicle.source === 'glb-yup').map((vehicle) => (
                 <option key={vehicle.id} value={vehicle.id}>{vehicle.displayName}</option>
               ))}
             </select>
