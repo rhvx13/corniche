@@ -15,7 +15,8 @@ const padSpeed = (kmh: number) => String(Math.max(0, Math.min(999, Math.round(km
 export function Hud({ stats, muted, onPause, onToggleMute }: Props) {
   const race = stats.mode === 'race'
   const challenge = stats.mode === 'challenge'
-  const low = !race && stats.time <= 10
+  const free = stats.mode === 'free'
+  const low = !race && !challenge && !free && stats.time <= 10
   const clock = race ? stats.raceTime : stats.time
   const timeText = Math.max(0, clock).toFixed(1).padStart(4, '0')
   const timePct = race
@@ -51,13 +52,11 @@ export function Hud({ stats, muted, onPause, onToggleMute }: Props) {
         </button>
       </div>
 
-      <div className={`timer-box${low ? ' is-low' : ''}`} aria-label={`${timeLabel} ${timeText} ثانية`}>
+      {!free && <div className={`timer-box${low ? ' is-low' : ''}`} aria-label={`${timeLabel} ${timeText} ثانية`}>
         <span className="hud-label">{timeLabel}</span>
         <span className="timer-value">{timeText}</span>
-        <span className="timer-track" aria-hidden="true">
-          <i style={{ width: `${timePct}%` }} />
-        </span>
-      </div>
+        <span className="timer-track" aria-hidden="true"><i style={{ width: `${timePct}%` }} /></span>
+      </div>}
 
       {race ? (
         <div
@@ -70,6 +69,10 @@ export function Hud({ stats, muted, onPause, onToggleMute }: Props) {
           <span className={`cp-gap${gap < 0 ? ' is-behind' : ''}`}>
             {gap >= 0 ? `+${gap}` : gap} م
           </span>
+        </div>
+      ) : free ? (
+        <div className="cp-pill" aria-label={`قيادة حرة، المسافة ${stats.distance} متر`}>
+          <Flag size={14} aria-hidden="true" /><span>قيادة حرة</span><b>{stats.distance} م</b>
         </div>
       ) : challenge ? (
         <div className="cp-pill" aria-label={`${stats.challengeTitle}: ${stats.challengeProgress} من ${stats.challengeGoal}`}>
