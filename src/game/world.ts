@@ -18,7 +18,7 @@ import {
   poolTexture,
   shaftTexture,
 } from './textures'
-import { combine, type Part } from './vehicles'
+import { combine } from './vehicles'
 import { buildTrafficCarFromDefinition, getVehicleDefinition, type VehicleId } from './vehicleCatalogue'
 
 export const TOTAL = 480
@@ -996,7 +996,7 @@ export class World {
     }
   }
 
-  private makeParkedCar(x: number, z: number, index: number): StreetVehicle {
+  private makeParkedCar(x: number, z: number): StreetVehicle {
     const root = new THREE.Group()
     root.visible = false
     root.position.set(x + curveOffset(z), slopeHeight(z), z)
@@ -1013,7 +1013,7 @@ export class World {
       'mint_red_sports_car',
       'tevy_five_door_hatchback',
     ]
-    slots.forEach((p, i) => this.streetVehicles.push(this.makeParkedCar(p.x, p.z, i)))
+    slots.forEach((p) => this.streetVehicles.push(this.makeParkedCar(p.x, p.z)))
     definitions.forEach((id, index) => {
       const definition = getVehicleDefinition(id)
       if (!definition) return
