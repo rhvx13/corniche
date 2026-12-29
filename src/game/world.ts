@@ -1,6 +1,5 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
-import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js'
 
 import asphaltPhoto from '../assets/asphalt.webp'
 import pavingPhoto from '../assets/paving.webp'
@@ -120,8 +119,6 @@ interface Pedestrian {
   x: number
   z: number
   phase: number
-  mixer: THREE.AnimationMixer | null
-  limbs: THREE.Group[]
   yawOffset: number
   groundOffset: number
 }
@@ -586,7 +583,7 @@ export class World {
   }
 
   private loadTrafficSignalModels() {
-    const url = 'https://mint.gg/free-3d-models/download/three-lamp-traffic-light.glb'
+    const url = 'https://cdn.mint.gg/owned-artifacts/2dcada134240a1f62ace0fb69f7ab27b3aed9dde77cdc9d6d7a33939144a94f8'
     void new GLTFLoader().loadAsync(url).then((gltf) => {
       const source = gltf.scene
       source.updateMatrixWorld(true)
@@ -726,7 +723,7 @@ export class World {
       this.lamps.push({ x: 8.55, z: baseZ + 6, side: 1, rotY: Math.PI, root: null })
     }
 
-    const url = 'https://mint.gg/free-3d-models/download/modern-led-street-light.glb'
+    const url = 'https://cdn.mint.gg/owned-artifacts/703e16a74558afc89526d022c382d0874b5f8f32187a87169b01bb7d7943376d'
     void new GLTFLoader().loadAsync(url).then((gltf) => {
       const source = gltf.scene
       source.updateMatrixWorld(true)
@@ -799,7 +796,7 @@ export class World {
         scale: 1,
       })
     }
-    const url = 'https://mint.gg/free-3d-models/download/palm-tree.glb'
+    const url = 'https://cdn.mint.gg/owned-artifacts/9881e7685349e0af5c7c9d5eb808b0cd4a83cd002b848be4e985b43588c6d857'
     void new GLTFLoader().loadAsync(url).then((gltf) => {
       const source = gltf.scene
       source.updateMatrixWorld(true)
@@ -839,7 +836,7 @@ export class World {
 
   private loadBuildingTemplate(): Promise<{ model: THREE.Group; size: THREE.Vector3 }> {
     if (!this.buildingTemplatePromise) {
-      const url = 'https://mint.gg/free-3d-models/download/realistic-city-building.glb'
+      const url = 'https://cdn.mint.gg/owned-artifacts/6023ae2d514a445951aad8bdb6e796e9c606302a8f38ab305e0a274d6867666a'
       this.buildingTemplatePromise = new GLTFLoader().loadAsync(url).then((gltf) => {
         const model = gltf.scene
         model.updateMatrixWorld(true)
@@ -930,7 +927,7 @@ export class World {
     root.position.set(x + curveOffset(z), slopeHeight(z), z)
     root.rotation.y = Math.atan2(curveDerivative(z), 1) + yawOffset
     this.scene.add(root)
-    return { root, x, z, phase: index * 1.7, mixer: null, limbs: [], yawOffset, groundOffset: 0 }
+    return { root, x, z, phase: index * 1.7, yawOffset, groundOffset: 0 }
   }
 
   private buildPedestrians() {
@@ -941,23 +938,20 @@ export class World {
     ]
     placements.forEach((p, i) => this.pedestrians.push(this.makePedestrian(i, p.x, p.z)))
     const urls = [
-      'https://tevy.dev/models/casual-walker/v1/lod2.glb',
-      'https://tevy.dev/models/hiker/v1/lod2.glb',
+      'https://cdn.mint.gg/owned-artifacts/2c43441b5f006e9135f6d543a525de9a526974ab46730abe3f29d250473092ed',
+      'https://cdn.mint.gg/owned-artifacts/345db537d9511721361ece8f359731975285020afc400473d4a92256a73449f1',
     ]
     const loader = new GLTFLoader()
     void Promise.all(urls.map((url) => loader.loadAsync(url))).then((models) => {
       this.pedestrians.forEach((person, index) => {
         const gltf = models[index % models.length]
-        const root = cloneSkeleton(gltf.scene) as THREE.Group
+        const root = gltf.scene.clone(true) as THREE.Group
         root.updateMatrixWorld(true)
         const bounds = new THREE.Box3().setFromObject(root)
         const size = bounds.getSize(new THREE.Vector3())
         const modelScale = 1.72 / Math.max(0.1, size.y)
         const groundOffset = -bounds.min.y * modelScale
         root.scale.setScalar(modelScale)
-        const mixer = new THREE.AnimationMixer(root)
-        const walk = gltf.animations.find((clip) => /walk/i.test(clip.name)) ?? gltf.animations[0]
-        if (walk) mixer.clipAction(walk).play()
         root.position.set(
           person.x + curveOffset(person.z),
           slopeHeight(person.z) + groundOffset,
@@ -974,7 +968,7 @@ export class World {
         })
         this.scene.remove(person.root)
         this.scene.add(root)
-        this.pedestrians[index] = { ...person, root, mixer, groundOffset }
+        this.pedestrians[index] = { ...person, root, groundOffset }
       })
     }).catch((error) => {
       console.warn('[Corniche] Animated pedestrian models could not be loaded; placeholder people remain hidden.', error)
@@ -986,7 +980,6 @@ export class World {
       person.z += dz
       if (person.z > 34) person.z -= TOTAL
       person.phase += dt * 7
-      person.mixer?.update(dt)
       person.root.position.set(
         person.x + curveOffset(person.z),
         slopeHeight(person.z) + person.groundOffset,
@@ -1011,7 +1004,7 @@ export class World {
     const definitions: VehicleId[] = [
       'mint_realistic_modern_sedan',
       'mint_red_sports_car',
-      'tevy_five_door_hatchback',
+      'mint_green_sports_car',
     ]
     slots.forEach((p) => this.streetVehicles.push(this.makeParkedCar(p.x, p.z)))
     definitions.forEach((id, index) => {
