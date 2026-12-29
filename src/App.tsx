@@ -30,7 +30,7 @@ const CAMERA_HEIGHT_KEY = 'corniche-camera-height-v1'
 const GUIDE_KEY = 'corniche-guide-v1'
 
 // Default vehicle if none selected: the high-poly GLB sedan.
-const DEFAULT_VEHICLE: VehicleId = 'dacia_logan_inspired_sedan'
+const DEFAULT_VEHICLE: VehicleId = 'mint_realistic_modern_sedan'
 
 const DEFAULT_RECORDS: ModeRecords = { raceBest: null, challenges: {} }
 
@@ -41,7 +41,7 @@ function loadVehicle(): VehicleId {
       localStorage.setItem(VEHICLE_KEY, DEFAULT_VEHICLE)
       return DEFAULT_VEHICLE
     }
-    if (raw && VEHICLE_CATALOGUE.some((v) => v.id === raw)) return raw as VehicleId
+    if (raw && VEHICLE_CATALOGUE.some((v) => v.id === raw && v.source === 'glb-yup')) return raw as VehicleId
   } catch {
     // Storage can be blocked; fall back to the procedural car.
   }
@@ -168,7 +168,7 @@ export function App() {
   const [selectedVehicleId, setSelectedVehicleId] = useState<VehicleId>(() => loadVehicle())
 
   // Game mode, challenge and control scheme state
-  const [mode, setMode] = useState<GameMode>('endless')
+  const [mode, setMode] = useState<GameMode>('free')
   const [todayChallenge] = useState(() => dailyChallenge())
   const [challengeId, setChallengeId] = useState<string>(() => dailyChallenge().id)
   const [controlScheme, setControlScheme] = useState<ControlScheme>(() => loadScheme())
@@ -340,8 +340,9 @@ export function App() {
       // ignore
     }
     if (!ready || phase !== 'menu') return
-    engineRef.current?.setVehicle(selectedVehicleId).catch(() => {
-      // The builder already falls back to the procedural car on failure.
+    engineRef.current?.setVehicle(selectedVehicleId).catch((err) => {
+      console.error(err)
+      setError('ما قدرناش نحملو موديل السيارة ثلاثي الأبعاد. تأكد من الإنترنت وعاود المحاولة.')
     })
   }, [selectedVehicleId, ready, phase])
 
@@ -415,8 +416,10 @@ export function App() {
       engine.setControlScheme(controlScheme)
       try {
         await engine.setVehicle(selectedVehicleId)
-      } catch {
-        // The builder falls back to the procedural car on failure.
+      } catch (err) {
+        console.error(err)
+        setError('ما قدرناش نحملو موديل السيارة ثلاثي الأبعاد. تأكد من الإنترنت وعاود المحاولة.')
+        return
       }
       engine.startRun(mode, mode === 'challenge' ? challengeId : undefined)
     }
