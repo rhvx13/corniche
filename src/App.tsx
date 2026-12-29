@@ -226,7 +226,7 @@ export function App() {
     const prevBest = bestRef.current
     let isRecord = false
 
-    if (raw.mode === 'endless') {
+    if (raw.mode === 'endless' || raw.mode === 'free') {
       const next: Best = {
         score: Math.max(prevBest.score, raw.score),
         distance: Math.max(prevBest.distance, raw.distance),
