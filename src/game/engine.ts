@@ -1759,7 +1759,6 @@ export class GameEngine {
 
   private updateVisuals(dt: number) {
     const playing = this.phase === 'playing'
-    const over = this.phase === 'over'
     this.car.root.position.x = this.playerX + curveOffset(0)
     this.car.root.position.y = slopeHeight(0)
     this.car.root.position.z = 0
