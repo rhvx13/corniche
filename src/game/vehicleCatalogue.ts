@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { applyNoise } from './fx'
-import { buildPlayerCar, getTrafficVariants, vehicleBase, vehicleMaterials, type PlayerCar } from './vehicles'
+import { buildPlayerCar, vehicleBase, vehicleMaterials, type PlayerCar } from './vehicles'
 
 // Vehicle definitions from vehicles.json
 export type VehicleId =
@@ -358,12 +358,10 @@ function glbPaint(): THREE.MeshPhysicalMaterial {
  * Build a PlayerCar from a GLB vehicle. The GLB body keeps its baked vertex
  * colours; wheels are split out as real spinning/steering groups, and the
  * shared light pools, glows, flames and blob shadow come from the procedural
- * kit so the night look stays consistent. Falls back to the procedural car
- * when the model cannot be loaded.
+ * kit so the night look stays consistent. Loading errors are surfaced.
  */
 export async function buildPlayerCarFromGLB(
   modelPath: string,
-  color: string = '#ff7326',
 ): Promise<PlayerCar> {
   let tpl: PreparedGlb
   try {
@@ -460,7 +458,6 @@ export async function buildPlayerCarFromGLB(
  */
 export async function buildPlayerCarFromYUpGLB(
   modelPath: string,
-  color: string = '#ff7326',
 ): Promise<PlayerCar> {
   let gltf: Awaited<ReturnType<GLTFLoader['loadAsync']>>
   try {
@@ -542,12 +539,6 @@ export async function buildPlayerCarFromYUpGLB(
 
 let trafficShadowGeo: THREE.PlaneGeometry | null = null
 
-function carIdHash(id: string): number {
-  let h = 0
-  for (let i = 0; i < id.length; i++) h = (Math.imul(h, 31) + id.charCodeAt(i)) | 0
-  return Math.abs(h)
-}
-
 /**
  * Light traffic car built from any bundled GLB vehicle definition: body and
  * wheels merged into one mesh, plus a shared blob shadow and tail glow.
@@ -556,7 +547,7 @@ function carIdHash(id: string): number {
 export async function buildTrafficCarFromDefinition(vehicle: VehicleDefinition): Promise<THREE.Group> {
   const m = vehicleMaterials()
   if (vehicle.source === 'glb-yup' && vehicle.modelPath) {
-    const car = await buildPlayerCarFromYUpGLB(vehicle.modelPath, vehicle.color ?? '#ff7326')
+    const car = await buildPlayerCarFromYUpGLB(vehicle.modelPath)
     for (const flame of car.flames) flame.visible = false
     car.flameGlow.visible = false
     return car.root
@@ -593,10 +584,10 @@ export async function buildTrafficCarFromDefinition(vehicle: VehicleDefinition):
  */
 export async function buildPlayerCarFromDefinition(vehicle: VehicleDefinition): Promise<PlayerCar> {
   if (vehicle.source === 'glb-yup' && vehicle.modelPath) {
-    return await buildPlayerCarFromYUpGLB(vehicle.modelPath, vehicle.color ?? '#ff7326')
+    return await buildPlayerCarFromYUpGLB(vehicle.modelPath)
   }
   if (vehicle.source === 'glb' && vehicle.modelPath) {
-    return await buildPlayerCarFromGLB(vehicle.modelPath, vehicle.color ?? '#ff7326')
+    return await buildPlayerCarFromGLB(vehicle.modelPath)
   }
   return buildPlayerCar(vehicle.color ?? '#ff7326')
 }
