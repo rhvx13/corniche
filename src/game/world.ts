@@ -1003,7 +1003,7 @@ export class World {
     ]
     const definitions: VehicleId[] = [
       'mint_realistic_modern_sedan',
-      'mint_red_sports_car',
+      'mint_green_sports_car',
       'mint_green_sports_car',
     ]
     slots.forEach((p) => this.streetVehicles.push(this.makeParkedCar(p.x, p.z)))
