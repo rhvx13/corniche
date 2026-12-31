@@ -689,7 +689,7 @@ export async function buildTrafficCarFromDefinition(vehicle: VehicleDefinition):
  */
 export async function buildPlayerCarFromDefinition(vehicle: VehicleDefinition): Promise<PlayerCar> {
   if (vehicle.source === 'glb-yup' && vehicle.modelPath) {
-    return await buildPlayerCarFromYUpGLB(vehicle.modelPath, vehicle.accessoryPath)
+    return await buildPlayerCarFromYUpGLB(vehicle.modelPath, vehicle.accessoryPath, vehicle.wheelPath)
   }
   if (vehicle.source === 'glb' && vehicle.modelPath) {
     return await buildPlayerCarFromGLB(vehicle.modelPath)
