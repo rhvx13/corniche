@@ -33,6 +33,7 @@ export interface VehicleDefinition {
   source: VehicleSource
   modelPath?: string
   accessoryPath?: string
+  wheelPath?: string
   color?: string
 }
 
@@ -48,6 +49,7 @@ export const VEHICLE_CATALOGUE: VehicleDefinition[] = [
     displayName: 'سيدان Kenney',
     source: 'glb-yup',
     modelPath: localAsset('assets/vehicles/models/kenney_sedan.glb'),
+    wheelPath: localAsset('assets/vehicles/models/kenney_wheel_default.glb'),
     color: '#dce3e8',
   },
   {
@@ -56,6 +58,7 @@ export const VEHICLE_CATALOGUE: VehicleDefinition[] = [
     source: 'glb-yup',
     modelPath: localAsset('assets/vehicles/models/kenney_hatchback_sports.glb'),
     accessoryPath: localAsset('assets/vehicles/models/kenney_spoiler_a.glb'),
+    wheelPath: localAsset('assets/vehicles/models/kenney_wheel_racing.glb'),
     color: '#d65b46',
   },
   {
@@ -63,6 +66,7 @@ export const VEHICLE_CATALOGUE: VehicleDefinition[] = [
     displayName: 'طاكسي المدينة',
     source: 'glb-yup',
     modelPath: localAsset('assets/vehicles/models/kenney_taxi.glb'),
+    wheelPath: localAsset('assets/vehicles/models/kenney_wheel_default.glb'),
     color: '#e5c34a',
   },
   {
@@ -480,7 +484,10 @@ export async function buildPlayerCarFromGLB(
  * Detach named GLB wheel meshes into steering and spin pivots without changing
  * their authored local transforms. Kenney vehicles export four separate wheels.
  */
-function separateAnimatedWheels(model: THREE.Object3D): PlayerCar['wheels'] {
+async function separateAnimatedWheels(
+  model: THREE.Object3D,
+  wheelPath?: string,
+): Promise<PlayerCar['wheels']> {
   const nodes: THREE.Object3D[] = []
   model.traverse((obj) => {
     if (obj !== model && /wheel/i.test(obj.name) && (obj as THREE.Mesh).isMesh) nodes.push(obj)
@@ -489,6 +496,19 @@ function separateAnimatedWheels(model: THREE.Object3D): PlayerCar['wheels'] {
     const front = Number(/front/i.test(b.name)) - Number(/front/i.test(a.name))
     return front || a.name.localeCompare(b.name)
   })
+
+  // Rebuild four independent wheel rigs from Kenney's swappable wheel parts.
+  // If an optional part is unavailable, preserve the original wheel mesh.
+  let wheelTemplate: THREE.Object3D | null = null
+  if (wheelPath) {
+    try {
+      const loaded = await new GLTFLoader().loadAsync(wheelPath)
+      wheelTemplate = loaded.scene
+    } catch (error) {
+      console.warn('[Corniche] Optional Kenney wheel kit could not be loaded; retaining authored wheels.', error)
+    }
+  }
+
   const wheels: PlayerCar['wheels'] = []
   for (const node of nodes) {
     const parent = node.parent
@@ -500,11 +520,16 @@ function separateAnimatedWheels(model: THREE.Object3D): PlayerCar['wheels'] {
     steer.position.copy(node.position)
     steer.quaternion.copy(node.quaternion)
     steer.scale.copy(node.scale)
-    node.position.set(0, 0, 0)
-    node.quaternion.identity()
-    node.scale.set(1, 1, 1)
+
     parent.remove(node)
-    spin.add(node)
+    if (wheelTemplate) {
+      spin.add(wheelTemplate.clone(true))
+    } else {
+      node.position.set(0, 0, 0)
+      node.quaternion.identity()
+      node.scale.set(1, 1, 1)
+      spin.add(node)
+    }
     steer.add(spin)
     parent.add(steer)
     wheels.push({ steer, spin })
@@ -519,6 +544,7 @@ function separateAnimatedWheels(model: THREE.Object3D): PlayerCar['wheels'] {
 export async function buildPlayerCarFromYUpGLB(
   modelPath: string,
   accessoryPath?: string,
+  wheelPath?: string,
 ): Promise<PlayerCar> {
   let gltf: Awaited<ReturnType<GLTFLoader['loadAsync']>>
   try {
@@ -539,7 +565,7 @@ export async function buildPlayerCarFromYUpGLB(
   const scale = TARGET_LENGTH / Math.max(0.1, size.z)
   model.scale.setScalar(scale)
   model.position.set(-center.x * scale, -bounds.min.y * scale, -center.z * scale)
-  const wheels = separateAnimatedWheels(model)
+  const wheels = await separateAnimatedWheels(model, wheelPath)
   chassis.rotation.y = Math.PI
   chassis.add(model)
 
@@ -548,7 +574,7 @@ export async function buildPlayerCarFromYUpGLB(
       const accessory = await new GLTFLoader().loadAsync(accessoryPath)
       const spoiler = accessory.scene
       spoiler.scale.setScalar(scale)
-      spoiler.position.set(0, size.y * scale * 0.73, size.z * scale * 0.45)
+      spoiler.position.set(0, size.y * scale * 0.73, -size.z * scale * 0.43)
       spoiler.name = 'kitbash-rear-spoiler'
       spoiler.traverse((obj) => {
         const mesh = obj as THREE.Mesh
@@ -626,7 +652,7 @@ let trafficShadowGeo: THREE.PlaneGeometry | null = null
 export async function buildTrafficCarFromDefinition(vehicle: VehicleDefinition): Promise<THREE.Group> {
   const m = vehicleMaterials()
   if (vehicle.source === 'glb-yup' && vehicle.modelPath) {
-    const car = await buildPlayerCarFromYUpGLB(vehicle.modelPath, vehicle.accessoryPath)
+    const car = await buildPlayerCarFromYUpGLB(vehicle.modelPath, vehicle.accessoryPath, vehicle.wheelPath)
     for (const flame of car.flames) flame.visible = false
     car.flameGlow.visible = false
     return car.root
