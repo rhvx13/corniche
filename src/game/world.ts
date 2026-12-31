@@ -879,16 +879,17 @@ export class World {
   }
 
   /** Compose each building from a detailed city base and a separate rooftop asset. */
-  private createBuilding(height: number, variant: number): Promise<THREE.Group> {
+  private createBuilding(height: number, variant: number, distant = false): Promise<THREE.Group> {
     return this.loadBuildingTemplates().then(({ models, rooftopAc, rooftopAcBounds }) => {
-      const selected = models[variant % models.length]
+      // Distant skyline uses the lighter small-building mesh as an LOD.
+      const selected = models[distant ? 0 : variant % models.length]
       const scale = height / Math.max(0.1, selected.size.y)
       const root = new THREE.Group()
       const building = selected.model.clone(true)
       building.scale.setScalar(scale)
       root.add(building)
 
-      if (variant % 2 === 0) {
+      if (!distant && variant % 2 === 0) {
         const rooftop = rooftopAc.clone(true)
         const propSize = rooftopAcBounds.getSize(new THREE.Vector3())
         const propScale = 1.2 / Math.max(0.1, propSize.x, propSize.z)
@@ -936,7 +937,7 @@ export class World {
       const side = i % 2 === 0 ? -1 : 1
       const xOffset = side * (34 + rnd() * 9)
       const height = 22 + rnd() * 15
-      void this.createBuilding(height, i + 1).then((root) => {
+      void this.createBuilding(height, i + 1, true).then((root) => {
         const z = this.currentSceneryZ(baseZ)
         root.position.set(curveOffset(z) + xOffset, -0.5 + slopeHeight(z), z)
         root.rotation.y = Math.atan2(curveDerivative(z), 1)
