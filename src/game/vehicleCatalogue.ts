@@ -6,6 +6,9 @@ import { buildPlayerCar, vehicleBase, vehicleMaterials, type PlayerCar } from '.
 
 // Vehicle definitions from vehicles.json
 export type VehicleId =
+  | 'kenney_sedan'
+  | 'kenney_hatchback_sports'
+  | 'kenney_taxi'
   | 'dacia_logan_inspired_sedan'
   | 'classic_1970_sedan'
   | 'modern_sports_coupe'
@@ -29,6 +32,7 @@ export interface VehicleDefinition {
   displayName: string
   source: VehicleSource
   modelPath?: string
+  accessoryPath?: string
   color?: string
 }
 
@@ -39,6 +43,28 @@ export interface VehicleDefinition {
 const localAsset = (path: string) => `${import.meta.env.BASE_URL}${path.replace(/^\/+/, '')}`
 
 export const VEHICLE_CATALOGUE: VehicleDefinition[] = [
+  {
+    id: 'kenney_sedan',
+    displayName: 'سيدان Kenney',
+    source: 'glb-yup',
+    modelPath: localAsset('assets/vehicles/models/kenney_sedan.glb'),
+    color: '#dce3e8',
+  },
+  {
+    id: 'kenney_hatchback_sports',
+    displayName: 'هاتشباك رياضية',
+    source: 'glb-yup',
+    modelPath: localAsset('assets/vehicles/models/kenney_hatchback_sports.glb'),
+    accessoryPath: localAsset('assets/vehicles/models/kenney_spoiler_a.glb'),
+    color: '#d65b46',
+  },
+  {
+    id: 'kenney_taxi',
+    displayName: 'طاكسي المدينة',
+    source: 'glb-yup',
+    modelPath: localAsset('assets/vehicles/models/kenney_taxi.glb'),
+    color: '#e5c34a',
+  },
   {
     id: 'mint_realistic_modern_sedan',
     displayName: 'سيدان واقعية حديثة',
@@ -451,13 +477,48 @@ export async function buildPlayerCarFromGLB(
 }
 
 /**
- * Load a native Y-up GLB while preserving its PBR materials and embedded textures.
- * CC0 vehicle assets in the catalogue use +Z as their forward axis, while Corniche
- * drives toward -Z. Wheels remain in the authored mesh; procedural light pools,
- * shadow and nitro effects are added around it.
+ * Detach named GLB wheel meshes into steering and spin pivots without changing
+ * their authored local transforms. Kenney vehicles export four separate wheels.
+ */
+function separateAnimatedWheels(model: THREE.Object3D): PlayerCar['wheels'] {
+  const nodes: THREE.Object3D[] = []
+  model.traverse((obj) => {
+    if (obj !== model && /wheel/i.test(obj.name) && (obj as THREE.Mesh).isMesh) nodes.push(obj)
+  })
+  nodes.sort((a, b) => {
+    const front = Number(/front/i.test(b.name)) - Number(/front/i.test(a.name))
+    return front || a.name.localeCompare(b.name)
+  })
+  const wheels: PlayerCar['wheels'] = []
+  for (const node of nodes) {
+    const parent = node.parent
+    if (!parent) continue
+    const steer = new THREE.Group()
+    const spin = new THREE.Group()
+    steer.name = `${node.name}-steer`
+    spin.name = `${node.name}-spin`
+    steer.position.copy(node.position)
+    steer.quaternion.copy(node.quaternion)
+    steer.scale.copy(node.scale)
+    node.position.set(0, 0, 0)
+    node.quaternion.identity()
+    node.scale.set(1, 1, 1)
+    parent.remove(node)
+    spin.add(node)
+    steer.add(spin)
+    parent.add(steer)
+    wheels.push({ steer, spin })
+  }
+  return wheels
+}
+
+/**
+ * Load a native Y-up GLB, preserve its PBR materials, and extract real wheel pivots.
+ * CC0 vehicle assets use +Z as their forward axis; Corniche drives toward -Z.
  */
 export async function buildPlayerCarFromYUpGLB(
   modelPath: string,
+  accessoryPath?: string,
 ): Promise<PlayerCar> {
   let gltf: Awaited<ReturnType<GLTFLoader['loadAsync']>>
   try {
@@ -478,8 +539,26 @@ export async function buildPlayerCarFromYUpGLB(
   const scale = TARGET_LENGTH / Math.max(0.1, size.z)
   model.scale.setScalar(scale)
   model.position.set(-center.x * scale, -bounds.min.y * scale, -center.z * scale)
+  const wheels = separateAnimatedWheels(model)
   chassis.rotation.y = Math.PI
   chassis.add(model)
+
+  if (accessoryPath) {
+    try {
+      const accessory = await new GLTFLoader().loadAsync(accessoryPath)
+      const spoiler = accessory.scene
+      spoiler.scale.setScalar(scale)
+      spoiler.position.set(0, size.y * scale * 0.73, size.z * scale * 0.45)
+      spoiler.name = 'kitbash-rear-spoiler'
+      spoiler.traverse((obj) => {
+        const mesh = obj as THREE.Mesh
+        if (mesh.isMesh) { mesh.castShadow = true; mesh.receiveShadow = true }
+      })
+      chassis.add(spoiler)
+    } catch (error) {
+      console.warn('[Corniche] Optional Kenney spoiler could not be loaded.', error)
+    }
+  }
 
   const m = vehicleMaterials()
   const b = vehicleBase()
@@ -534,7 +613,7 @@ export async function buildPlayerCarFromYUpGLB(
       mesh.receiveShadow = true
     }
   })
-  return { root, chassis, wheels: [], flames, flameGlow, tailMat, tailGlowMat }
+  return { root, chassis, wheels, flames, flameGlow, tailMat, tailGlowMat }
 }
 
 let trafficShadowGeo: THREE.PlaneGeometry | null = null
@@ -547,7 +626,7 @@ let trafficShadowGeo: THREE.PlaneGeometry | null = null
 export async function buildTrafficCarFromDefinition(vehicle: VehicleDefinition): Promise<THREE.Group> {
   const m = vehicleMaterials()
   if (vehicle.source === 'glb-yup' && vehicle.modelPath) {
-    const car = await buildPlayerCarFromYUpGLB(vehicle.modelPath)
+    const car = await buildPlayerCarFromYUpGLB(vehicle.modelPath, vehicle.accessoryPath)
     for (const flame of car.flames) flame.visible = false
     car.flameGlow.visible = false
     return car.root
@@ -584,7 +663,7 @@ export async function buildTrafficCarFromDefinition(vehicle: VehicleDefinition):
  */
 export async function buildPlayerCarFromDefinition(vehicle: VehicleDefinition): Promise<PlayerCar> {
   if (vehicle.source === 'glb-yup' && vehicle.modelPath) {
-    return await buildPlayerCarFromYUpGLB(vehicle.modelPath)
+    return await buildPlayerCarFromYUpGLB(vehicle.modelPath, vehicle.accessoryPath)
   }
   if (vehicle.source === 'glb' && vehicle.modelPath) {
     return await buildPlayerCarFromGLB(vehicle.modelPath)
@@ -603,5 +682,5 @@ export function getVehicleDefinition(id: VehicleId): VehicleDefinition | undefin
  * Get the default bundled GLB vehicle definition.
  */
 export function getDefaultVehicle(): VehicleDefinition {
-  return VEHICLE_CATALOGUE.find((v) => v.id === 'mint_realistic_modern_sedan')!
+  return VEHICLE_CATALOGUE.find((v) => v.id === 'kenney_sedan')!
 }

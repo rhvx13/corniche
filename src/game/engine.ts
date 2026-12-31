@@ -155,7 +155,7 @@ export class GameEngine {
 
   private car!: PlayerCar
   private remoteCars = new Map<string, { car: PlayerCar; targetX: number; targetZ: number; targetVx: number; nitro: number; boosting: boolean; boostAmount: number; name: string; color: string }>()
-  private selectedVehicleId: string = 'procedural_default'
+  private selectedVehicleId: string = 'kenney_sedan'
   private loadedVehicleId: string = 'procedural_default'
   private vehicleRequest = 0
 
@@ -275,6 +275,9 @@ export class GameEngine {
     this.setGraphicsPreset('high')
     void this.upgradeTrafficModels()
     this.enterMenu()
+    void this.setVehicle('kenney_sedan').catch((error) => {
+      console.warn('[Corniche] Bundled player vehicle could not be loaded.', error)
+    })
     window.addEventListener('resize', this.onResize)
     this.lastFrame = performance.now()
     this.raf = requestAnimationFrame(this.frame)
@@ -367,7 +370,7 @@ export class GameEngine {
     const token = ++this.rivalToken
     let car: PlayerCar
     try {
-      const definition = getVehicleDefinition('mint_green_sports_car')
+      const definition = getVehicleDefinition('kenney_hatchback_sports')
       if (!definition) return
       car = await buildPlayerCarFromDefinition(definition)
     } catch {
@@ -440,7 +443,7 @@ export class GameEngine {
 
   /** Replace the temporary traffic meshes with all bundled 3D vehicle models. */
   private async upgradeTrafficModels() {
-    const definitions = VEHICLE_CATALOGUE.filter((v) => v.id.startsWith('mint_') && v.source === 'glb-yup' && v.modelPath)
+    const definitions = VEHICLE_CATALOGUE.filter((v) => v.id.startsWith('kenney_') && v.id !== 'kenney_sports_hatchback' && v.source === 'glb-yup' && v.modelPath)
     const built = await Promise.all(definitions.map(async (definition) => {
       try {
         return await buildTrafficCarFromDefinition(definition)
@@ -808,7 +811,7 @@ export class GameEngine {
   private async upgradeRemoteCar(id: string, color?: string) {
     const entry = this.remoteCars.get(id)
     if (!entry) return
-    const models = VEHICLE_CATALOGUE.filter((v) => v.id.startsWith('mint_') && v.source === 'glb-yup' && v.modelPath)
+    const models = VEHICLE_CATALOGUE.filter((v) => v.id.startsWith('kenney_') && v.id !== 'kenney_sports_hatchback' && v.source === 'glb-yup' && v.modelPath)
     if (models.length === 0) return
     const def = models[Math.floor(Math.random() * models.length)]
     let car: PlayerCar

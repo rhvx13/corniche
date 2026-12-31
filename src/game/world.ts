@@ -142,7 +142,11 @@ export class World {
   private scene: THREE.Scene
   private road: Mover[] = []
   private blocks: Mover[] = []
-  private buildingTemplatePromise: Promise<{ model: THREE.Group; size: THREE.Vector3 }> | null = null
+  private buildingTemplatePromise: Promise<{
+    models: Array<{ model: THREE.Group; size: THREE.Vector3 }>
+    rooftopAc: THREE.Group
+    rooftopAcBounds: THREE.Box3
+  }> | null = null
   private worldTravel = 0
   private skyline: Mover[] = []
   private pedestrians: Pedestrian[] = []
@@ -834,37 +838,64 @@ export class World {
 
   /* ---------------- buildings ---------------- */
 
-  private loadBuildingTemplate(): Promise<{ model: THREE.Group; size: THREE.Vector3 }> {
+  private loadBuildingTemplates(): Promise<{
+    models: Array<{ model: THREE.Group; size: THREE.Vector3 }>
+    rooftopAc: THREE.Group
+    rooftopAcBounds: THREE.Box3
+  }> {
     if (!this.buildingTemplatePromise) {
-      const url = 'https://cdn.mint.gg/owned-artifacts/6023ae2d514a445951aad8bdb6e796e9c606302a8f38ab305e0a274d6867666a'
-      this.buildingTemplatePromise = new GLTFLoader().loadAsync(url).then((gltf) => {
-        const model = gltf.scene
-        model.updateMatrixWorld(true)
-        const bounds = new THREE.Box3().setFromObject(model)
-        const size = bounds.getSize(new THREE.Vector3())
-        const center = bounds.getCenter(new THREE.Vector3())
-        model.position.set(-center.x, -bounds.min.y, -center.z)
-        model.traverse((obj) => {
-          const mesh = obj as THREE.Mesh
-          if (mesh.isMesh) {
-            mesh.castShadow = true
-            mesh.receiveShadow = true
-          }
+      const base = `${import.meta.env.BASE_URL}assets/environment/`
+      const loader = new GLTFLoader()
+      const paths = ['city_building_small.glb', 'city_building_medium.glb', 'city_building_large.glb']
+      this.buildingTemplatePromise = Promise.all([
+        ...paths.map((path) => loader.loadAsync(`${base}${path}`)),
+        loader.loadAsync(`${base}rooftop_ac.glb`),
+      ]).then((loaded) => {
+        const models = loaded.slice(0, 3).map((gltf) => {
+          const model = gltf.scene
+          model.updateMatrixWorld(true)
+          const bounds = new THREE.Box3().setFromObject(model)
+          const size = bounds.getSize(new THREE.Vector3())
+          const center = bounds.getCenter(new THREE.Vector3())
+          model.position.set(-center.x, -bounds.min.y, -center.z)
+          model.traverse((obj) => {
+            const mesh = obj as THREE.Mesh
+            if (mesh.isMesh) { mesh.castShadow = true; mesh.receiveShadow = true }
+          })
+          return { model, size }
         })
-        return { model, size }
+        const rooftopAc = loaded[3].scene
+        rooftopAc.updateMatrixWorld(true)
+        const rooftopAcBounds = new THREE.Box3().setFromObject(rooftopAc)
+        rooftopAc.traverse((obj) => {
+          const mesh = obj as THREE.Mesh
+          if (mesh.isMesh) { mesh.castShadow = true; mesh.receiveShadow = true }
+        })
+        return { models, rooftopAc, rooftopAcBounds }
       })
-      this.buildingTemplatePromise.catch(() => {
-        this.buildingTemplatePromise = null
-      })
+      this.buildingTemplatePromise.catch(() => { this.buildingTemplatePromise = null })
     }
     return this.buildingTemplatePromise
   }
 
-  private createBuilding(height: number): Promise<THREE.Group> {
-    return this.loadBuildingTemplate().then(({ model, size }) => {
+  /** Compose each building from a detailed city base and a separate rooftop asset. */
+  private createBuilding(height: number, variant: number): Promise<THREE.Group> {
+    return this.loadBuildingTemplates().then(({ models, rooftopAc, rooftopAcBounds }) => {
+      const selected = models[variant % models.length]
+      const scale = height / Math.max(0.1, selected.size.y)
       const root = new THREE.Group()
-      root.add(model.clone(true))
-      root.scale.setScalar(height / Math.max(0.1, size.y))
+      const building = selected.model.clone(true)
+      building.scale.setScalar(scale)
+      root.add(building)
+
+      if (variant % 2 === 0) {
+        const rooftop = rooftopAc.clone(true)
+        const propSize = rooftopAcBounds.getSize(new THREE.Vector3())
+        const propScale = 1.2 / Math.max(0.1, propSize.x, propSize.z)
+        rooftop.scale.setScalar(propScale)
+        rooftop.position.set((variant % 3 - 1) * 1.8, height - rooftopAcBounds.min.y * propScale, 0)
+        root.add(rooftop)
+      }
       return root
     })
   }
@@ -882,9 +913,9 @@ export class World {
     for (let i = 0; i < count; i++) {
       const baseZ = 38 - i * (TOTAL / count)
       const side = i % 2 === 0 ? 1 : -1
-      const xOffset = side * (16.8 + rnd() * 1.8)
+      const xOffset = side * (26 + rnd() * 2)
       const height = 18 + rnd() * 8
-      void this.createBuilding(height).then((root) => {
+      void this.createBuilding(height, i).then((root) => {
         const z = this.currentSceneryZ(baseZ)
         root.position.set(curveOffset(z) + xOffset, 0.14 + slopeHeight(z), z)
         root.rotation.y = Math.atan2(curveDerivative(z), 1)
@@ -905,7 +936,7 @@ export class World {
       const side = i % 2 === 0 ? -1 : 1
       const xOffset = side * (34 + rnd() * 9)
       const height = 22 + rnd() * 15
-      void this.createBuilding(height).then((root) => {
+      void this.createBuilding(height, i + 1).then((root) => {
         const z = this.currentSceneryZ(baseZ)
         root.position.set(curveOffset(z) + xOffset, -0.5 + slopeHeight(z), z)
         root.rotation.y = Math.atan2(curveDerivative(z), 1)
@@ -1002,9 +1033,9 @@ export class World {
       { x: 10.9, z: -150 }, { x: -10.9, z: -90 }, { x: 10.9, z: -270 },
     ]
     const definitions: VehicleId[] = [
-      'mint_realistic_modern_sedan',
-      'mint_green_sports_car',
-      'mint_green_sports_car',
+      'kenney_sedan',
+      'kenney_taxi',
+      'kenney_hatchback_sports',
     ]
     slots.forEach((p) => this.streetVehicles.push(this.makeParkedCar(p.x, p.z)))
     definitions.forEach((id, index) => {
